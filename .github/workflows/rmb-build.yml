@@ -1,0 +1,89 @@
+name: rmb build (Heltec V4 Observer)
+
+# Fork workflow for meshdevelop/meshcore-repeater-geofence. Builds only the Heltec V4
+# repeater observer, tagged -rmb and with pull-OTA left out, so `ota update` can't
+# replace it with an official DMC build. A tag rmb-v<version> (e.g. rmb-v1.19.0.1)
+# also publishes a GitHub release with the firmware files.
+
+on:
+  push:
+    branches: ["feature/**"]
+    tags: ["rmb-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_ENV: heltec_v4_repeater_observer_mqtt
+  # DMC release this branch is based on; used when the run is not for a tag.
+  BASE_VERSION: v1.19.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Build Environment
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Run build script tests
+        run: python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+      - name: Run unit tests
+        run: pio test -e native -e native_kiss_modem -e native_region_gating -e native_jwt_helper -e native_ota_channel
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Build Environment
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Work out the version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/rmb-v* ]]; then
+            echo "FIRMWARE_VERSION=${GITHUB_REF#refs/tags/rmb-}" >> "$GITHUB_ENV"
+          else
+            echo "FIRMWARE_VERSION=${BASE_VERSION}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build firmware
+        env:
+          FORK_TAG: -rmb
+          DISABLE_PULL_OTA: "1"
+          DISABLE_DEBUG: "1"
+        run: |
+          bash build.sh build-firmware "$BUILD_ENV"
+          ls -l out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.BUILD_ENV }}
+          path: |
+            out/*.bin
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/rmb-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware-${{ env.BUILD_ENV }}
+          path: out
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" out/*.bin \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME} (Heltec V4 Observer, unofficial)" \
+            --notes "Unofficial build from ${GITHUB_SHA}. Flash *-merged.bin at 0x0 by cable for a first install, or upload the plain .bin with \`start ota\`. Pull-OTA (\`ota update\`) is disabled in this build."
