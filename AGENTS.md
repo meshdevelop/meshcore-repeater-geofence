@@ -1,5 +1,14 @@
 # AGENTS.md — Dutch-MeshCore contributor guide
 
+> **This repository is `meshdevelop/meshcore-repeater-geofence`, an unofficial fork of Dutch-MeshCore
+> that adds a geofence filter.** Rules for this fork, on top of everything below:
+>
+> - Agents may commit and push here, but only after the owner (meshdevelop) has agreed to the change.
+>   Propose first, then implement.
+> - `dmc-observer-dev` is an untouched copy of DMC's branch, used for syncing. Work happens on
+>   `feature/geofence`, branched from it.
+> - Fork builds carry `FORK_TAG=-rmb` and `DISABLE_PULL_OTA=1` (see `.github/workflows/rmb-build.yml`).
+
 Rules that are specific to this fork and are not visible from the code. Everything else — what
 MeshCore is, how to install PlatformIO, the board matrix, the packet format — is in `README.md` and
 `docs/`. Read those; do not duplicate them here.
