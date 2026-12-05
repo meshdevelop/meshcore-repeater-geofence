@@ -211,7 +211,8 @@ build_firmware() {
   # last '-' — the brand sits safely in between). Result for an observer_mqtt env:
   # v1.17.0-dutchmeshcore.nl-observer-mqtt-abcdef; for a plain DMC env:
   # v1.17.0-dutchmeshcore.nl-abcdef.
-  FORK_TAG="-dutchmeshcore.nl"
+  # A fork of this repo may set its own tag (e.g. FORK_TAG=-rmb); unset keeps DMC's.
+  FORK_TAG="${FORK_TAG--dutchmeshcore.nl}"
 
   # DMC release-channel marker (e.g. dev), placed AFTER the version + build number
   # and BEFORE the fork tag, so the node reports e.g.
@@ -290,6 +291,15 @@ build_firmware() {
   # OTA_VARIANT is the env name ($1) — it selects this build's slim per-variant manifest
   # (<OTA_MANIFEST_BASE>/<OTA_VARIANT>.json) that the observer pull-OTA fetches.
   export PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS} -DFIRMWARE_BUILD_DATE='\"${FIRMWARE_BUILD_DATE}\"' -DFIRMWARE_VERSION='\"${EMBEDDED_VERSION_STRING}\"' -DOTA_VARIANT='\"$1\"' -DOTA_MANIFEST_BASE='\"${OTA_MANIFEST_BASE_URL}\"' -DOTA_MANIFEST_BASE_STABLE='\"${OTA_MANIFEST_BASE_STABLE_URL}\"' -DOTA_MANIFEST_BASE_DEV='\"${OTA_MANIFEST_BASE_DEV_URL}\"' -DOTA_MANIFEST_BASE_POLL='\"${OTA_MANIFEST_BASE_POLL_URL}\"'${poll_availability_flag}"
+
+  # DISABLE_PULL_OTA=1 (for forks): leave out every update-server URL, so `ota update`
+  # answers "OTA not configured" and can never replace the build with an official one.
+  # The manual `start ota` web upload keeps working.
+  if [ "${DISABLE_PULL_OTA:-}" = "1" ]; then
+    local ota_base_flag=" -DOTA_MANIFEST_BASE(_STABLE|_DEV|_POLL)?='\"[^\"]*\"'"
+    PLATFORMIO_BUILD_FLAGS=$(printf '%s' "${PLATFORMIO_BUILD_FLAGS}" | sed -E "s/${ota_base_flag}//g")
+    export PLATFORMIO_BUILD_FLAGS
+  fi
 
   # DMC companion pull OTA (`ota check` / `ota update` / `ota branch`): the device reads
   # <base>/<env>.json from the DutchMeshCore OTA server, which mirrors the dmc-companion-*
