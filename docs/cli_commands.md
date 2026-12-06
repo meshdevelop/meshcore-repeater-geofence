@@ -510,6 +510,24 @@ filter stats hops
 
 ---
 
+### Geofence (meshdevelop fork, ESP32 builds only)
+**Usage:**
+- `filter geo` — status: on/off, circle, list, drops, channels
+- `filter geo <lat> <lon> <km>` — set the circle and switch the rule on
+- `filter geo on` / `filter geo off`
+- `filter geo list` — the repeater location list in memory
+- `filter geo channel [list]`
+- `filter geo channel add|remove <Public|#name>`
+- `filter geo help`
+
+**Parameters:**
+- `lat`, `lon`: the centre, decimal degrees.
+- `km`: the radius, `0.1`–`500`.
+
+**Note:** Drops a group text on a listed channel (default: Public, up to 4) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
+
+---
+
 ### Message age limit
 **Usage:**
 - `filter age` — show the limit and its drops
