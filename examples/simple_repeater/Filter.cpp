@@ -137,6 +137,11 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
       return drop(packet);
     }
 
+#if GEOFENCE_SUPPORTED
+    // meshdevelop fork: on a geofenced channel, a path that starts inside the circle
+    if (_geo.dropsGroupText(packet)) return drop(packet);
+#endif
+
     // Content checks need the plaintext: the malformed scan (Public only), and
     // the age limit and sender/text rules (Public plus the watch list).
     bool want_malformed = _prefs.filter_malformed && channel_hash == PUBLIC_CHANNEL_HASH;
@@ -274,6 +279,14 @@ bool Filter::hasPriority(const mesh::Packet* packet) {
 void Filter::handleCommand(FILESYSTEM* fs, char* command, char* reply) {
   const char* parts[6];
   int n = mesh::Utils::parseTextParts(command, parts, 6, ' ');
+
+#if GEOFENCE_SUPPORTED
+  // meshdevelop fork: `filter geo ...` is handled by the geofence rule
+  if (n >= 2 && strcmp(parts[1], "geo") == 0) {
+    _geo.handleCommand(fs, parts + 2, n - 2, reply, FILTER_REPLY_SIZE);
+    return;
+  }
+#endif
 
   if (n <= 1) {
     FilterStat::formatSummary(reply, FILTER_REPLY_SIZE, _cnt, _prefs.filter_enabled, _prefs.dryrun);
@@ -1002,6 +1015,10 @@ bool Filter::load(FILESYSTEM* fs) {
   _rng_state ^= (_rtc->getCurrentTime() << 1) | 1u;
   // per-boot salt for the advert limiter's probes (it forgets every origin)
   _advert.setSalt(_rng_state ^ ((uint32_t)nextRandom() << 24) ^ ((uint32_t)nextRandom() << 8));
+
+#if GEOFENCE_SUPPORTED
+  _geo.load(fs);  // meshdevelop fork: own settings file, plus the location list
+#endif
 
   if (fs == nullptr || !fs->exists(FILTER_PREFS_FILE)) return true;
 

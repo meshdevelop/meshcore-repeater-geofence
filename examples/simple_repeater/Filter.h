@@ -14,6 +14,7 @@
 #include "MessageContent.h"
 #include "PathBlock.h"
 #include "SenderRules.h"
+#include "GeoFenceFilter.h"  // meshdevelop fork: geofence rule
 
 #define FILTER_PREFS_FILE    "/filter_prefs"
 
@@ -92,6 +93,9 @@ class Filter {
   mesh::Radio *_radio;   // optional: airtime estimate for the saved-airtime stat
   Counters _cnt;
   uint32_t _rng_state;
+#if GEOFENCE_SUPPORTED
+  GeoFenceFilter _geo;  // meshdevelop fork: geofence rule, own settings file
+#endif
 
   // Every drop funnels through here so dry-run and the airtime estimate apply
   // to every reason alike. Returns the forwarding verdict.
@@ -132,6 +136,9 @@ public:
     initLimiters();
   }
   void setRadio(mesh::Radio *radio) { _radio = radio; }
+#if GEOFENCE_SUPPORTED
+  GeoFenceFilter& geo() { return _geo; }
+#endif
   void resetPrefs(void) {
     _prefs = FilterPrefs();
     _advert.setWindowHours(0);

@@ -1,0 +1,374 @@
+// The geofence rule inside the repeater filter (meshdevelop fork): settings file,
+// `filter geo` commands, loading the location list from flash, and the drop
+// decision through Filter::allowPacketForward.
+#include <gtest/gtest.h>
+
+#include <math.h>
+#include <string.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "../../examples/simple_repeater/Filter.h"
+
+// src/Identity.cpp needs the ed25519 library, which the native env does not
+// build. ClientACL only needs the default constructor.
+mesh::Identity::Identity() { memset(pub_key, 0, sizeof(pub_key)); }
+
+namespace {
+
+class FixedClock : public mesh::RTCClock {
+  uint32_t _now = 1796169600;
+public:
+  uint32_t getCurrentTime() override { return _now; }
+  void setCurrentTime(uint32_t time) override { _now = time; }
+};
+
+// --- a location list in the repeaters.bin format -----------------------------
+
+struct Rep {
+  uint8_t prefix[3];
+  double lat, lon;
+};
+
+void put32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; i++) b.push_back((v >> (8 * i)) & 0xff);
+}
+
+std::vector<uint8_t> encodeList(std::vector<Rep> reps) {
+  std::sort(reps.begin(), reps.end(), [](const Rep& a, const Rep& b) { return memcmp(a.prefix, b.prefix, 3) < 0; });
+  std::vector<uint8_t> b = {'M', 'C', 'R', 'L', 1, 3, 0, 0};
+  put32(b, 1796000000);
+  put32(b, (uint32_t)reps.size());
+  put32(b, 49500000);
+  put32(b, 55000000);
+  put32(b, 1500000);
+  put32(b, 9500000);
+  for (auto& r : reps) {
+    uint16_t la = (uint16_t)lround((r.lat - 49.5) / 5.5 * 65535);
+    uint16_t lo = (uint16_t)lround((r.lon - 1.5) / 8.0 * 65535);
+    b.insert(b.end(), r.prefix, r.prefix + 3);
+    b.push_back(la & 0xff); b.push_back(la >> 8);
+    b.push_back(lo & 0xff); b.push_back(lo >> 8);
+  }
+  put32(b, GeoFence::crc32(b.data(), b.size()));
+  return b;
+}
+
+// Two Amsterdam repeaters (aa01.., aa02..) and two in Groningen (cc01.., cc02..).
+std::vector<uint8_t> testList() {
+  return encodeList({{{0xaa, 0x01, 0x00}, 52.37, 4.92},
+                     {{0xaa, 0x02, 0x00}, 52.35, 4.88},
+                     {{0xcc, 0x01, 0x00}, 53.22, 6.57},
+                     {{0xcc, 0x02, 0x00}, 53.20, 6.55}});
+}
+
+// A flood group text on `channel`, MACed under its key, with this path.
+mesh::Packet groupText(const char* channel, std::vector<uint8_t> path, uint8_t hash_size) {
+  GeoFenceFilter::Key key;
+  GeoFenceFilter::deriveKey(channel, &key);
+  mesh::Packet p;
+  p.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+  p.setPathHashSizeAndCount(hash_size, (uint8_t)(path.size() / hash_size));
+  memset(p.path, 0, sizeof(p.path));
+  memcpy(p.path, path.data(), path.size());
+  memset(p.payload, 0, sizeof(p.payload));
+  uint8_t plain[16] = {0x00, 0xF1, 0x53, 0x65, 0x00, 'a', ':', ' ', 'h', 'i'};
+  p.payload[0] = key.hash;
+  int len = mesh::Utils::encryptThenMAC(key.secret, &p.payload[PATH_HASH_SIZE], plain, sizeof(plain));
+  p.payload_len = PATH_HASH_SIZE + len;
+  return p;
+}
+
+const std::vector<uint8_t> PATH_AMS = {0xaa, 0x01, 0xaa, 0x02, 0xcc, 0x01};  // starts in Amsterdam
+const std::vector<uint8_t> PATH_GRN = {0xcc, 0x01, 0xcc, 0x02, 0xaa, 0x01};  // starts in Groningen
+
+class GeoFilterTest : public ::testing::Test {
+ protected:
+  ClientACL acl;
+  FixedClock clock;
+  FsMock fs{true};
+  Filter filter{acl, clock};
+
+  void SetUp() override { ASSERT_TRUE(filter.load(&fs)); }
+
+  std::string run(Filter& f, const char* cmd) {
+    char buf[128];
+    char reply[FILTER_REPLY_SIZE] = "";
+    strncpy(buf, cmd, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    f.handleCommand(&fs, buf, reply);
+    EXPECT_LT(strlen(reply), (size_t)FILTER_REPLY_SIZE) << cmd;
+    return reply;
+  }
+  std::string run(const char* cmd) { return run(filter, cmd); }
+
+  void installList(const std::vector<uint8_t>& bytes) {
+    fs.raw(GEOFENCE_LIST_FILE) = bytes;
+    filter.geo().loadList(&fs);
+  }
+
+  bool forwards(const mesh::Packet& p) { return filter.allowPacketForward(&p); }
+};
+
+}  // namespace
+
+// --- settings file ---------------------------------------------------------------
+
+TEST(GeoFencePrefsCodec, RoundTrip) {
+  GeoFencePrefs p;
+  p.enabled = true;
+  p.lat = 52.370001;
+  p.lon = -4.9;
+  p.radius_km = 15.5;
+  strcpy(p.channels[1], "#test");
+  uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
+  size_t len = GeoFencePrefsCodec::encode(p, buf);
+  GeoFencePrefs q;
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
+  EXPECT_TRUE(q.enabled);
+  EXPECT_NEAR(q.lat, 52.370001, 1e-6);
+  EXPECT_NEAR(q.lon, -4.9, 1e-6);
+  EXPECT_NEAR(q.radius_km, 15.5, 1e-3);
+  EXPECT_STREQ(q.channels[0], "Public");
+  EXPECT_STREQ(q.channels[1], "#test");
+  EXPECT_STREQ(q.channels[2], "");
+}
+
+TEST(GeoFencePrefsCodec, RejectsBadFiles) {
+  GeoFencePrefs p;
+  p.radius_km = 10;
+  uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
+  size_t len = GeoFencePrefsCodec::encode(p, buf);
+  GeoFencePrefs out;
+  out.radius_km = 99;
+
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, 10, &out));       // short
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - 1, &out));  // name not terminated
+  uint8_t b[GeoFencePrefsCodec::MAX_SIZE];
+  memcpy(b, buf, len);
+  b[0] = 'X';
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));  // magic
+  memcpy(b, buf, len);
+  b[4] = 2;
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));  // version
+  memcpy(b, buf, len);
+  b[18] = 9;
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));  // channel count
+  memcpy(b, buf, len);
+  GeoFence::readU32(b);  // keep the helper in use
+  b[14] = 0xff; b[15] = 0xff; b[16] = 0xff; b[17] = 0x7f;  // radius out of range
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));
+  EXPECT_EQ(out.radius_km, 99);  // untouched
+}
+
+// --- commands ---------------------------------------------------------------------
+
+TEST_F(GeoFilterTest, DefaultStatus) {
+  EXPECT_EQ(run("filter geo"), "> Geo: off no circle, list none, dropped 0 of 0, ch Public");
+}
+
+TEST_F(GeoFilterTest, SetCircleSwitchesOnAndSaves) {
+  EXPECT_EQ(run("filter geo 52.37 4.9 15"), "> Geo: on 52.37000,4.90000 15km");
+  EXPECT_EQ(run("filter geo"), "> Geo: on 52.37000,4.90000 15km, list none, dropped 0 of 0, ch Public");
+  // a second filter loading the same flash gets the same settings
+  Filter other{acl, clock};
+  ASSERT_TRUE(other.load(&fs));
+  EXPECT_TRUE(other.geo().prefs().enabled);
+  EXPECT_NEAR(other.geo().prefs().lat, 52.37, 1e-6);
+  EXPECT_NEAR(other.geo().prefs().radius_km, 15, 1e-6);
+}
+
+TEST_F(GeoFilterTest, RejectsBadCircles) {
+  const char* bad[] = {"filter geo 91 4.9 15", "filter geo 52.37 181 15", "filter geo 52.37 4.9 0",
+                       "filter geo 52.37 4.9 501", "filter geo 52.37x 4.9 15", "filter geo north 4.9 15"};
+  for (const char* cmd : bad) EXPECT_EQ(run(cmd), "> Geo: error use <lat> <lon> <km>, km 0.1-500") << cmd;
+  EXPECT_FALSE(filter.geo().prefs().enabled);
+  EXPECT_EQ(run("filter geo 52.37 4.9 0.5"), "> Geo: on 52.37000,4.90000 0.5km");
+}
+
+TEST_F(GeoFilterTest, OnNeedsACircle) {
+  EXPECT_EQ(run("filter geo on"), "> Geo: error set <lat> <lon> <km> first");
+  EXPECT_FALSE(filter.geo().prefs().enabled);
+  run("filter geo 52.37 4.9 15");
+  EXPECT_EQ(run("filter geo off"), "> Geo: off");
+  EXPECT_FALSE(filter.geo().prefs().enabled);
+  EXPECT_EQ(run("filter geo on"), "> Geo: on");
+  EXPECT_TRUE(filter.geo().prefs().enabled);
+}
+
+TEST_F(GeoFilterTest, Channels) {
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels Public");
+  EXPECT_EQ(run("filter geo channel add #test"), "> Geo: channel #test added");
+  EXPECT_EQ(run("filter geo channel add #test"), "> Geo: channel #test already listed");
+  EXPECT_EQ(run("filter geo channel add test"), "> Geo: error channel is #name or Public");
+  EXPECT_EQ(run("filter geo channel list"), "> Geo: channels Public,#test");
+  EXPECT_EQ(run("filter geo channel remove Public"), "> Geo: channel Public removed");
+  EXPECT_EQ(run("filter geo channel remove Public"), "> Geo: channel Public not listed");
+  EXPECT_EQ(run("filter geo channel list"), "> Geo: channels #test");
+  run("filter geo channel add #a");
+  run("filter geo channel add #b");
+  run("filter geo channel add #c");
+  EXPECT_EQ(run("filter geo channel add #d"), "> Geo: error channel list full (4)");
+  run("filter geo channel remove #test");
+  run("filter geo channel remove #a");
+  run("filter geo channel remove #b");
+  run("filter geo channel remove #c");
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels none");
+}
+
+TEST_F(GeoFilterTest, LongChannelNamesStayInsideTheReply) {
+  run("filter geo 52.37 4.9 15");
+  run("filter geo channel remove Public");
+  run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaa1");
+  run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaa2");
+  run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaa3");
+  run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaa4");
+  EXPECT_EQ(run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),  // 32 characters
+            "> Geo: error channel is #name or Public");
+  std::string status = run("filter geo");
+  EXPECT_NE(status.find("aa1"), std::string::npos) << status;
+  EXPECT_NE(status.find(" +"), std::string::npos) << status;  // marked as cut
+  EXPECT_EQ(status.find("aa4"), std::string::npos) << status;  // no half name
+}
+
+TEST_F(GeoFilterTest, HelpAndUnknown) {
+  EXPECT_EQ(run("filter geo help"), GEOFENCE_HELP);
+  EXPECT_EQ(run("filter geo nonsense"), GEOFENCE_HELP);
+  EXPECT_LT(strlen(GEOFENCE_HELP), (size_t)FILTER_REPLY_SIZE);
+}
+
+TEST_F(GeoFilterTest, OtherFilterCommandsUnchanged) {
+  EXPECT_EQ(run("filter on"), "> Filter: on");
+  EXPECT_EQ(run("filter off"), "> Filter: off");
+}
+
+// --- the location list ---------------------------------------------------------
+
+TEST_F(GeoFilterTest, LoadsTheList) {
+  installList(testList());
+  EXPECT_EQ(filter.geo().listState(), GeoFenceFilter::LIST_LOADED);
+  EXPECT_EQ(filter.geo().list().count(), 4u);
+  EXPECT_EQ(run("filter geo list"), "> Geo: list 4, built 1796000000");
+  // and again at boot
+  Filter other{acl, clock};
+  ASSERT_TRUE(other.load(&fs));
+  EXPECT_EQ(other.geo().listState(), GeoFenceFilter::LIST_LOADED);
+}
+
+TEST_F(GeoFilterTest, RefusesABadList) {
+  std::vector<uint8_t> good = testList();
+  std::vector<uint8_t> b = good;
+  b[40] ^= 1;
+  installList(b);
+  EXPECT_EQ(filter.geo().listState(), GeoFenceFilter::LIST_BAD);
+  EXPECT_EQ(run("filter geo list"), "> Geo: list bad (bad checksum)");
+  EXPECT_EQ(filter.geo().list().count(), 0u);
+
+  installList(std::vector<uint8_t>(good.begin(), good.end() - 3));
+  EXPECT_EQ(run("filter geo list"), "> Geo: list bad (wrong length)");
+
+  b = good;
+  b.push_back(0);  // longer than the header says
+  installList(b);
+  EXPECT_EQ(run("filter geo list"), "> Geo: list bad (wrong length)");
+
+  installList(std::vector<uint8_t>(good.begin(), good.begin() + 20));
+  EXPECT_EQ(run("filter geo list"), "> Geo: list bad (too short)");
+
+  b = good;
+  b[12] = 0xff; b[13] = 0xff; b[14] = 0xff; b[15] = 0x00;  // 16M entries: refused before allocating
+  installList(b);
+  EXPECT_EQ(run("filter geo list"), "> Geo: list bad (wrong length)");
+
+  installList(good);
+  EXPECT_EQ(filter.geo().listState(), GeoFenceFilter::LIST_LOADED);
+}
+
+TEST_F(GeoFilterTest, NoListFile) {
+  EXPECT_EQ(filter.geo().listState(), GeoFenceFilter::LIST_NONE);
+  EXPECT_EQ(run("filter geo list"), "> Geo: list none");
+}
+
+// --- the decision in the filter -------------------------------------------------
+
+TEST_F(GeoFilterTest, DropsAPathStartingInside) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  EXPECT_FALSE(forwards(groupText("Public", PATH_AMS, 2)));
+  EXPECT_TRUE(forwards(groupText("Public", PATH_GRN, 2)));
+  EXPECT_EQ(filter.geo().counters().checked, 2u);
+  EXPECT_EQ(filter.geo().counters().judged, 2u);
+  EXPECT_EQ(filter.geo().counters().inside, 1u);
+  EXPECT_EQ(run("filter geo"), "> Geo: on 52.37000,4.90000 15km, list 4, dropped 1 of 2, ch Public");
+}
+
+TEST_F(GeoFilterTest, ThreeBytePaths) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  EXPECT_FALSE(forwards(groupText("Public", {0xaa, 0x01, 0x00, 0xcc, 0x01, 0x00}, 3)));
+  EXPECT_TRUE(forwards(groupText("Public", {0xcc, 0x01, 0x00, 0xaa, 0x01, 0x00}, 3)));
+}
+
+TEST_F(GeoFilterTest, LeavesOtherTrafficAlone) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  // 1-byte paths, unlisted channels and zero-hop packets are not judged
+  EXPECT_TRUE(forwards(groupText("Public", {0xaa, 0xaa, 0xcc}, 1)));
+  EXPECT_TRUE(forwards(groupText("#other", PATH_AMS, 2)));
+  EXPECT_TRUE(forwards(groupText("Public", {}, 2)));
+  EXPECT_EQ(filter.geo().counters().checked, 0u);
+  // a direct-routed packet never reaches the rules
+  mesh::Packet direct = groupText("Public", PATH_AMS, 2);
+  direct.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+  EXPECT_TRUE(forwards(direct));
+}
+
+TEST_F(GeoFilterTest, ListedHashtagChannel) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  run("filter geo channel add #test");
+  EXPECT_FALSE(forwards(groupText("#test", PATH_AMS, 2)));
+  run("filter geo channel remove #test");
+  EXPECT_TRUE(forwards(groupText("#test", PATH_AMS, 2)));
+}
+
+TEST_F(GeoFilterTest, InactiveWithoutListOrWhenOff) {
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  EXPECT_TRUE(forwards(groupText("Public", PATH_AMS, 2)));  // no list yet
+  installList(testList());
+  run("filter geo off");
+  EXPECT_TRUE(forwards(groupText("Public", PATH_AMS, 2)));
+  run("filter geo on");
+  run("filter off");
+  EXPECT_TRUE(forwards(groupText("Public", PATH_AMS, 2)));  // whole filter off
+}
+
+TEST_F(GeoFilterTest, DryRunCountsButForwards) {
+  installList(testList());
+  run("filter on");
+  run("filter dryrun on");
+  run("filter geo 52.37 4.9 15");
+  EXPECT_TRUE(forwards(groupText("Public", PATH_AMS, 2)));
+  EXPECT_EQ(filter.geo().counters().inside, 1u);
+}
+
+TEST_F(GeoFilterTest, ChannelBlockListComesFirst) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  run("filter channel add Public");
+  EXPECT_FALSE(forwards(groupText("Public", PATH_AMS, 2)));
+  EXPECT_EQ(filter.geo().counters().checked, 0u);  // dropped before the geofence looked
+}
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
