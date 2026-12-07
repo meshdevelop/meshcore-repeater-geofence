@@ -517,6 +517,7 @@ filter stats hops
 - `filter geo on` / `filter geo off`
 - `filter geo list` — the repeater location list in memory, and the last download
 - `filter geo update` — download the list now (Observer builds)
+- `filter stats geo` — checked, judged and dropped since boot or `clear stats`
 - `filter geo url [<url>|default]` — where the list is downloaded from
 - `filter geo channel [list]`
 - `filter geo channel add|remove <Public|#name>`

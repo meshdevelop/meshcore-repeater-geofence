@@ -1060,6 +1060,8 @@ filter geo list     # > Geo: list 6014, built 2026-12-06 12:41Z, checked 3h ago,
                     # > Geo: list 6014, built 2026-12-06 12:41Z, fetch failed 12m ago: list HTTP 404
 ```
 
+**Statistics.** `filter stats geo` shows what the rule did since boot or `clear stats`, e.g. `> Geo stats: active, checked 340, judged 300, dropped 12, list 6014, checked 3h ago, unchanged` (`would drop` under dry run). The same counts go out in the MQTT `filter` message as `totals.geo` and a `geo` block (see [geo](#geo-meshdevelop-fork) below).
+
 **Settings** are stored in `/geofence_prefs`, a file of their own with a magic and a version, so they survive DMC adding fields to `/filter_prefs`.
 
 ## Limits
@@ -1235,6 +1237,31 @@ clock now), `clock_mesh` (`enabled`, `quorum`, `window`, `timeout`), `radio2`
 (`enabled`, `freq`, `bw`, `sf`, `cr`, `period_s`, `window_ms`, `wait_ms`,
 `ttl_s`, `tx`, `cross`, `dir`) and `fleet.enabled`. Fleet keys and the fleet
 channel secret are never published.
+
+### geo (meshdevelop fork)
+
+Only in builds with the [geofence](#geofence); DMC builds publish neither `geo`
+nor `totals.geo`, and nothing else in the message changes. The centre of the
+circle is not published.
+
+```json
+"totals": { ..., "geo": 12 },
+"geo": { "enabled": true, "active": true, "radius_km": 15, "channels": 1,
+         "list": "loaded", "list_entries": 6014, "list_built": 1796169600,
+         "fetch": "unchanged", "fetch_age_s": 10800,
+         "checked": 340, "judged": 300, "dropped": 12 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `totals.geo` / `geo.dropped` | Group texts whose path started inside the circle: dropped, or counted only under dry run. Included in `air_ms`. |
+| `geo.enabled` / `active` | Switched on; and actually judging (circle set and a list loaded). |
+| `geo.radius_km` / `channels` | The radius, and how many channels the rule watches. |
+| `geo.list` / `list_entries` / `list_built` | `none`, `loaded`, `bad` or `no_memory`; repeaters in the list; Unix time it was built (absent without a list). |
+| `geo.fetch` / `fetch_age_s` / `fetch_detail` | Last download: `unsupported` (no Wi-Fi build), `never`, `running`, `new`, `unchanged`, `failed` or `waiting`; seconds since; why it failed or waits. |
+| `geo.checked` / `judged` | Group texts on a watched channel with a 2- or 3-byte path, and those of which at least one hop could be placed. |
+
+Counters reset with `clear stats` and on reboot, like the others.
 
 ## Interval
 
