@@ -145,13 +145,13 @@ TEST(GeoFencePrefsCodec, RejectsBadFiles) {
   out.radius_km = 99;
 
   EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, 10, &out));       // short
-  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - 1, &out));  // name not terminated
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - 1, &out));  // url not terminated
   uint8_t b[GeoFencePrefsCodec::MAX_SIZE];
   memcpy(b, buf, len);
   b[0] = 'X';
   EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));  // magic
   memcpy(b, buf, len);
-  b[4] = 2;
+  b[4] = 3;
   EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));  // version
   memcpy(b, buf, len);
   b[18] = 9;
@@ -161,6 +161,31 @@ TEST(GeoFencePrefsCodec, RejectsBadFiles) {
   b[14] = 0xff; b[15] = 0xff; b[16] = 0xff; b[17] = 0x7f;  // radius out of range
   EXPECT_FALSE(GeoFencePrefsCodec::decode(b, len, &out));
   EXPECT_EQ(out.radius_km, 99);  // untouched
+}
+
+TEST(GeoFencePrefsCodec, UrlRoundTripAndVersion1) {
+  GeoFencePrefs p;
+  strcpy(p.url, "https://example.org/lists/nl");
+  uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
+  size_t len = GeoFencePrefsCodec::encode(p, buf);
+  GeoFencePrefs q;
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
+  EXPECT_STREQ(q.url, "https://example.org/lists/nl");
+
+  // a version-1 file (no url) gets the default
+  GeoFencePrefs d;
+  len = GeoFencePrefsCodec::encode(d, buf);
+  buf[4] = 1;
+  len -= strlen(d.url) + 1;
+  GeoFencePrefs v1;
+  strcpy(v1.url, "https://x.y");
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &v1));
+  EXPECT_STREQ(v1.url, GEOFENCE_DEFAULT_URL);
+
+  // a stored url that isn't https is refused
+  strcpy(p.url, "http://example.org");
+  len = GeoFencePrefsCodec::encode(p, buf);
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len, &q));
 }
 
 // --- commands ---------------------------------------------------------------------
@@ -250,7 +275,7 @@ TEST_F(GeoFilterTest, LoadsTheList) {
   installList(testList());
   EXPECT_EQ(filter.geo().listState(), GeoFenceFilter::LIST_LOADED);
   EXPECT_EQ(filter.geo().list().count(), 4u);
-  EXPECT_EQ(run("filter geo list"), "> Geo: list 4, built 1796000000");
+  EXPECT_EQ(run("filter geo list"), "> Geo: list 4, built 2026-11-30 00:53Z");
   // and again at boot
   Filter other{acl, clock};
   ASSERT_TRUE(other.load(&fs));

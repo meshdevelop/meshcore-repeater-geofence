@@ -24,9 +24,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <Arduino.h>
+#include <helpers/IdentityStore.h>  // File and the platform filesystem, as ClientACL uses
 #include "Mesh.h"
 #include "ChannelKey.h"
 #include "GeoFence.h"
+#include "GeoFenceFetch.h"
 
 #if defined(ESP32)
   #include <esp_heap_caps.h>
@@ -34,6 +37,7 @@
 
 #define GEOFENCE_PREFS_FILE "/geofence_prefs"
 #define GEOFENCE_LIST_FILE  "/geofence.bin"
+#define GEOFENCE_TMP_FILE   "/geofence.tmp"
 
 #define GEOFENCE_CHANNEL_COUNT 4
 #define GEOFENCE_NAME_SIZE     32
@@ -41,21 +45,25 @@
 #define GEOFENCE_MIN_KM        0.1
 #define GEOFENCE_MAX_KM        500.0
 
+#include "GeoFenceHttps.h"  // ESP32 observer builds only; needs the defines above
+
 static const char GEOFENCE_HELP[] =
-    "> filter geo [ on | off | <lat> <lon> <km> | channel [list|add|remove] <Public|#name> | list ]";
+    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name>|list|update|url [<url>|default]]";
 
 struct GeoFencePrefs {
   bool enabled = false;
   double lat = 0, lon = 0, radius_km = 0;  // radius 0 = no circle set yet
   char channels[GEOFENCE_CHANNEL_COUNT][GEOFENCE_NAME_SIZE] = {{'P', 'u', 'b', 'l', 'i', 'c', '\0'}};
+  char url[GEOFENCE_URL_SIZE] = GEOFENCE_DEFAULT_URL;  // where the list is fetched from
 };
 
-// Settings file: "GEOF", version (1), enabled, lat/lon (i32 microdegrees),
-// radius (u32 metres), channel count, then each name NUL-terminated.
+// Settings file: "GEOF", version (2), enabled, lat/lon (i32 microdegrees),
+// radius (u32 metres), channel count, each name NUL-terminated, then the list
+// URL NUL-terminated (version 2; a version-1 file gets the default URL).
 namespace GeoFencePrefsCodec {
 
-static const uint8_t VERSION = 1;
-static const size_t MAX_SIZE = 4 + 1 + 1 + 12 + 1 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE;
+static const uint8_t VERSION = 2;
+static const size_t MAX_SIZE = 4 + 1 + 1 + 12 + 1 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE + GEOFENCE_URL_SIZE;
 
 inline void put32(uint8_t* p, uint32_t v) {
   for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
@@ -80,12 +88,16 @@ inline size_t encode(const GeoFencePrefs& prefs, uint8_t* out) {
     count++;
   }
   out[count_at] = count;
+  size_t url_len = strnlen(prefs.url, GEOFENCE_URL_SIZE - 1);
+  memcpy(out + n, prefs.url, url_len);
+  n += url_len;
+  out[n++] = '\0';
   return n;
 }
 
-// False (and `out` untouched) for anything that isn't a complete version-1 file.
+// False (and `out` untouched) for anything that isn't a complete version-1 or -2 file.
 inline bool decode(const uint8_t* data, size_t len, GeoFencePrefs* out) {
-  if (len < 19 || memcmp(data, "GEOF", 4) != 0 || data[4] != VERSION) return false;
+  if (len < 19 || memcmp(data, "GEOF", 4) != 0 || data[4] < 1 || data[4] > VERSION) return false;
   GeoFencePrefs p;
   for (auto& ch : p.channels) ch[0] = '\0';
   p.enabled = data[5] != 0;
@@ -105,6 +117,15 @@ inline bool decode(const uint8_t* data, size_t len, GeoFencePrefs* out) {
     p.channels[i][name_len] = '\0';
     pos++;
   }
+  if (data[4] >= 2) {
+    size_t start = pos;
+    while (pos < len && data[pos] != '\0') pos++;
+    size_t url_len = pos - start;
+    if (pos >= len || url_len >= GEOFENCE_URL_SIZE) return false;
+    memcpy(p.url, data + start, url_len);
+    p.url[url_len] = '\0';
+    if (!GeoFenceFetch::validBaseUrl(p.url)) return false;
+  }
   *out = p;
   return true;
 }
@@ -114,6 +135,7 @@ inline bool decode(const uint8_t* data, size_t len, GeoFencePrefs* out) {
 class GeoFenceFilter {
  public:
   enum ListState : uint8_t { LIST_NONE, LIST_LOADED, LIST_BAD, LIST_NO_MEMORY };
+  enum FetchResult : uint8_t { FETCH_NEVER, FETCH_NEW, FETCH_UNCHANGED, FETCH_FAILED, FETCH_WAITING };
 
   struct Counters {
     uint32_t checked = 0;  // group texts on a listed channel with a 2/3-byte path
@@ -149,6 +171,17 @@ class GeoFenceFilter {
   GeoFence::ListError _list_error = GeoFence::LIST_OK;
   Counters _cnt;
 
+  // Downloading the list (observer builds; a fake in the tests)
+  GeoFenceFetch::Fetcher* _fetcher = nullptr;
+  bool _fetcher_checked = false;
+  GeoFenceFetch::Schedule _schedule;
+  bool _fetching = false;
+  bool _update_requested = false;
+  FetchResult _fetch_result = FETCH_NEVER;
+  char _fetch_detail[40] = "";
+  uint32_t _fetch_at = 0;  // millis() of the last result
+  uint32_t _now = 0;       // millis() as of the last loop()
+
   static bool validChannelName(const char* name) {
     return name != nullptr && strlen(name) < GEOFENCE_NAME_SIZE &&
            (strcmp(name, "Public") == 0 || ChannelKey::isHashtagName(name));
@@ -172,16 +205,19 @@ class GeoFenceFilter {
     return false;
   }
 
+  static void freeBuffer(uint8_t* buf) {
+    if (buf == nullptr) return;
+#if defined(ESP32)
+    heap_caps_free(buf);
+#else
+    free(buf);
+#endif
+  }
+
   void freeList() {
     _list.clear();
-    if (_list_buf != nullptr) {
-#if defined(ESP32)
-      heap_caps_free(_list_buf);
-#else
-      free(_list_buf);
-#endif
-      _list_buf = nullptr;
-    }
+    freeBuffer(_list_buf);
+    _list_buf = nullptr;
   }
 
   // PSRAM only on ESP32: the internal heap is what the MQTT TLS sessions need.
@@ -225,6 +261,46 @@ class GeoFenceFilter {
     if (!any) append(reply, size, "none", &cut);
   }
 
+  // Unix time as "2026-12-06 12:41Z" (days-from-civil inverse, no libc time).
+  static void formatUtc(uint32_t t, char* out, size_t size) {
+    uint32_t days = t / 86400, secs = t % 86400;
+    int32_t z = (int32_t)days + 719468;
+    int32_t era = z / 146097;
+    uint32_t doe = (uint32_t)(z - era * 146097);
+    uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int32_t y = (int32_t)yoe + era * 400;
+    uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    uint32_t mp = (5 * doy + 2) / 153;
+    uint32_t d = doy - (153 * mp + 2) / 5 + 1;
+    uint32_t m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    snprintf(out, size, "%04d-%02u-%02u %02u:%02uZ", (int)y, (unsigned)m, (unsigned)d, (unsigned)(secs / 3600),
+             (unsigned)(secs % 3600 / 60));
+  }
+
+  static void formatAge(uint32_t ms, char* out, size_t size) {
+    uint32_t min = ms / 60000;
+    if (min < 120) snprintf(out, size, "%lum", (unsigned long)min);
+    else snprintf(out, size, "%luh", (unsigned long)(min / 60));
+  }
+
+  void formatFetch(char* reply, size_t size) const {
+    char age[12];
+    formatAge(_now - _fetch_at, age, sizeof(age));
+    size_t used = strlen(reply);
+    if (_fetching) {
+      snprintf(reply + used, size - used, ", fetch running");
+      return;
+    }
+    switch (_fetch_result) {
+      case FETCH_NEW: snprintf(reply + used, size - used, ", fetched new %s ago", age); break;
+      case FETCH_UNCHANGED: snprintf(reply + used, size - used, ", checked %s ago, unchanged", age); break;
+      case FETCH_FAILED: snprintf(reply + used, size - used, ", fetch failed %s ago: %s", age, _fetch_detail); break;
+      case FETCH_WAITING: snprintf(reply + used, size - used, ", fetch waiting: %s", _fetch_detail); break;
+      default: snprintf(reply + used, size - used, ", not fetched yet"); break;
+    }
+  }
+
   void formatList(char* reply, size_t size) const {
     switch (_list_state) {
       case LIST_LOADED:
@@ -242,6 +318,72 @@ class GeoFenceFilter {
         snprintf(reply + strlen(reply), size - strlen(reply), "list none");
         break;
     }
+  }
+
+  template <typename FS>
+  static GeoFenceFetch::Fetcher* defaultFetcher(FS* fs) {
+#if defined(ESP32) && defined(WITH_MQTT_BRIDGE)
+    static GeoFenceHttpsFetcher<FS> fetcher(fs);
+    return &fetcher;
+#else
+    (void)fs;
+    return nullptr;
+#endif
+  }
+
+  template <typename FS>
+  static bool writeFile(FS* fs, const char* path, const uint8_t* data, size_t len) {
+    fs->remove(path);
+#if defined(RP2040_PLATFORM)
+    File file = fs->open(path, "w");
+#else
+    File file = fs->open(path, "w", true);
+#endif
+    if (!file) return false;
+    size_t written = file.write(data, len);
+    file.close();
+    return written == len;
+  }
+
+  // A downloaded list is checked in full, from flash, before it replaces the
+  // one in use; a bad one is discarded and the old list stays.
+  template <typename FS>
+  void finishFetch(FS* fs, GeoFenceFetch::Fetcher::Outcome outcome, const char* detail, uint32_t now) {
+    _fetch_at = now;
+    _fetch_detail[0] = '\0';
+    if (outcome == GeoFenceFetch::Fetcher::UNCHANGED) {
+      _fetch_result = FETCH_UNCHANGED;
+      _schedule.afterSuccess(now);
+      return;
+    }
+    if (outcome != GeoFenceFetch::Fetcher::DOWNLOADED) {
+      _fetch_result = FETCH_FAILED;
+      snprintf(_fetch_detail, sizeof(_fetch_detail), "%s", detail);
+      _schedule.afterFailure(now);
+      return;
+    }
+    uint8_t* buf = nullptr;
+    GeoFence::LocationList list;
+    GeoFence::ListError err;
+    ListState state = readList(fs, GEOFENCE_TMP_FILE, &buf, &list, &err);
+    fs->remove(GEOFENCE_TMP_FILE);
+    if (state != LIST_LOADED) {
+      _fetch_result = FETCH_FAILED;
+      snprintf(_fetch_detail, sizeof(_fetch_detail), "new list %s",
+               state == LIST_NO_MEMORY ? "no memory" : GeoFence::listErrorText(err));
+      _schedule.afterFailure(now);
+      return;
+    }
+    freeList();
+    _list_buf = buf;
+    _list = list;
+    _list_state = LIST_LOADED;
+    _list_error = GeoFence::LIST_OK;
+    _fetch_result = FETCH_NEW;
+    if (!writeFile(fs, GEOFENCE_LIST_FILE, _list_buf, GeoFence::expectedSize(_list.info()))) {
+      snprintf(_fetch_detail, sizeof(_fetch_detail), "not saved");
+    }
+    _schedule.afterSuccess(now);
   }
 
   static bool parseNumber(const char* s, double lo, double hi, double* out) {
@@ -302,52 +444,112 @@ class GeoFenceFilter {
     return true;
   }
 
-  // (Re)reads GEOFENCE_LIST_FILE into memory. A list that fails any check is
-  // not used; no list means the rule judges nothing.
+  // Reads a list file into a new buffer. On success *buf_out owns the bytes and
+  // *list_out points into them; on failure nothing is kept.
   template <typename FS>
-  ListState loadList(FS* fs) {
-    freeList();
-    _list_state = LIST_NONE;
-    _list_error = GeoFence::LIST_OK;
-    if (fs == nullptr || !fs->exists(GEOFENCE_LIST_FILE)) return _list_state;
-    File file = openRead(fs, GEOFENCE_LIST_FILE);
-    if (!file) return _list_state;
+  static ListState readList(FS* fs, const char* path, uint8_t** buf_out, GeoFence::LocationList* list_out,
+                            GeoFence::ListError* err_out) {
+    *buf_out = nullptr;
+    list_out->clear();
+    *err_out = GeoFence::LIST_OK;
+    if (fs == nullptr || !fs->exists(path)) return LIST_NONE;
+    File file = openRead(fs, path);
+    if (!file) return LIST_NONE;
 
     uint8_t header[GeoFence::HEADER_SIZE];
     GeoFence::ListInfo info;
     int got = file.read(header, sizeof(header));
-    _list_error = GeoFence::parseHeader(header, got > 0 ? (size_t)got : 0, &info);
-    size_t size = _list_error == GeoFence::LIST_OK ? GeoFence::expectedSize(info) : 0;
-    if (_list_error == GeoFence::LIST_OK && size > GEOFENCE_MAX_LIST_SIZE) _list_error = GeoFence::LIST_ERR_LENGTH;
-    if (_list_error != GeoFence::LIST_OK) {
+    *err_out = GeoFence::parseHeader(header, got > 0 ? (size_t)got : 0, &info);
+    size_t size = *err_out == GeoFence::LIST_OK ? GeoFence::expectedSize(info) : 0;
+    if (*err_out == GeoFence::LIST_OK && size > GEOFENCE_MAX_LIST_SIZE) *err_out = GeoFence::LIST_ERR_LENGTH;
+    if (*err_out != GeoFence::LIST_OK) {
       file.close();
-      _list_state = LIST_BAD;
-      return _list_state;
+      return LIST_BAD;
     }
-    _list_buf = allocList(size);
-    if (_list_buf == nullptr) {
+    uint8_t* buf = allocList(size);
+    if (buf == nullptr) {
       file.close();
-      _list_state = LIST_NO_MEMORY;
-      return _list_state;
+      return LIST_NO_MEMORY;
     }
-    memcpy(_list_buf, header, sizeof(header));
+    memcpy(buf, header, sizeof(header));
     size_t have = sizeof(header);
     while (have < size) {
-      int n = file.read(_list_buf + have, size - have);
+      int n = file.read(buf + have, size - have);
       if (n <= 0) break;
       have += (size_t)n;
     }
     uint8_t extra;
     bool longer = file.read(&extra, 1) > 0;
     file.close();
-    _list_error = longer ? GeoFence::LIST_ERR_LENGTH : _list.attach(_list_buf, have);
-    if (_list_error != GeoFence::LIST_OK) {
-      freeList();
-      _list_state = LIST_BAD;
-      return _list_state;
+    *err_out = longer ? GeoFence::LIST_ERR_LENGTH : list_out->attach(buf, have);
+    if (*err_out != GeoFence::LIST_OK) {
+      list_out->clear();
+      freeBuffer(buf);
+      return LIST_BAD;
     }
-    _list_state = LIST_LOADED;
+    *buf_out = buf;
+    return LIST_LOADED;
+  }
+
+  // (Re)reads GEOFENCE_LIST_FILE into memory. A list that fails any check is
+  // not used; no list means the rule judges nothing.
+  template <typename FS>
+  ListState loadList(FS* fs) {
+    freeList();
+    _list_state = readList(fs, GEOFENCE_LIST_FILE, &_list_buf, &_list, &_list_error);
     return _list_state;
+  }
+
+  // CRC of the list in memory (its trailer), 0 without one.
+  uint32_t listCrc() const {
+    if (_list_state != LIST_LOADED || _list_buf == nullptr) return 0;
+    return GeoFence::readU32(_list_buf + GeoFence::expectedSize(_list.info()) - GeoFence::TRAILER_SIZE);
+  }
+
+  void setFetcher(GeoFenceFetch::Fetcher* fetcher) {
+    _fetcher = fetcher;
+    _fetcher_checked = true;
+  }
+  FetchResult fetchResult() const { return _fetch_result; }
+  bool fetching() const { return _fetching; }
+  const GeoFenceFetch::Schedule& schedule() const { return _schedule; }
+
+  // Called from the main loop: starts a due download, and installs its result.
+  template <typename FS>
+  void loop(FS* fs, uint32_t now) {
+    _now = now;
+    if (!_fetcher_checked) {
+      _fetcher = defaultFetcher(fs);
+      _fetcher_checked = true;
+    }
+    if (_fetcher == nullptr) return;
+    if (!_schedule.armed()) _schedule.afterBoot(now);
+
+    if (_fetching) {
+      char detail[40];
+      GeoFenceFetch::Fetcher::Outcome outcome = _fetcher->poll(detail, sizeof(detail));
+      if (outcome == GeoFenceFetch::Fetcher::BUSY) return;
+      _fetching = false;
+      finishFetch(fs, outcome, detail, now);
+      return;
+    }
+
+    if (!_update_requested && !_schedule.due(now)) return;
+    if (!_update_requested && !_prefs.enabled) {
+      _schedule.afterDeferral(now);  // nothing to fetch for while the geofence is off
+      return;
+    }
+    char why[40];
+    if (_fetcher->start(_prefs.url, listCrc(), GEOFENCE_TMP_FILE, why, sizeof(why))) {
+      _fetching = true;
+      _update_requested = false;
+    } else {
+      _fetch_result = FETCH_WAITING;
+      snprintf(_fetch_detail, sizeof(_fetch_detail), "%s", why);
+      _fetch_at = now;
+      _update_requested = false;
+      _schedule.afterDeferral(now);
+    }
   }
 
   // The filter's check for one group text (payload type already known). True:
@@ -406,9 +608,33 @@ class GeoFenceFilter {
       snprintf(reply, size, "> Geo: ");
       formatList(reply, size);
       if (_list_state == LIST_LOADED) {
-        snprintf(reply + strlen(reply), size - strlen(reply), ", built %lu",
-                 (unsigned long)_list.info().generated);
+        char built[24];
+        formatUtc(_list.info().generated, built, sizeof(built));
+        snprintf(reply + strlen(reply), size - strlen(reply), ", built %s", built);
       }
+      if (_fetcher != nullptr) formatFetch(reply, size);
+    } else if (n == 1 && strcmp(sub, "update") == 0) {
+      if (_fetcher == nullptr) {
+        snprintf(reply, size, "> Geo: download not supported on this build");
+      } else if (_fetching) {
+        snprintf(reply, size, "> Geo: download already running");
+      } else {
+        _update_requested = true;
+        snprintf(reply, size, "> Geo: download starting; see filter geo list");
+      }
+    } else if (strcmp(sub, "url") == 0 && n <= 2) {
+      if (n == 1) {
+        snprintf(reply, size, "> Geo: url %s", _prefs.url);
+        return;
+      }
+      const char* url = strcmp(args[1], "default") == 0 ? GEOFENCE_DEFAULT_URL : args[1];
+      if (!GeoFenceFetch::validBaseUrl(url)) {
+        snprintf(reply, size, "> Geo: error url must start with https:// (max %d chars)", GEOFENCE_URL_SIZE - 1);
+        return;
+      }
+      snprintf(_prefs.url, sizeof(_prefs.url), "%s", url);
+      save(fs);
+      snprintf(reply, size, "> Geo: url %s", _prefs.url);
     } else if (strcmp(sub, "channel") == 0) {
       handleChannel(fs, args + 1, n - 1, reply, size);
     } else if (n == 3) {

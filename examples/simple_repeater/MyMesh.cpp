@@ -2764,6 +2764,10 @@ void MyMesh::loop() {
   _bridge_ctl.poll(*this, bridge);
 #endif
 
+#if GEOFENCE_SUPPORTED
+  _filter.geo().loop(_fs, millis());  // meshdevelop fork: geofence location-list download
+#endif
+
 #ifdef WITH_BRIDGE
   // bridge.loop() is now handled by FreeRTOS task on Core 0 - no need to call it here
 #endif
