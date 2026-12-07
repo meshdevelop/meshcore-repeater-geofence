@@ -147,7 +147,12 @@ public:
     memset(_text_last, 0, sizeof(_text_last));
     initLimiters();
   }
-  void resetStats(void) { _cnt.reset(); }
+  void resetStats(void) {
+    _cnt.reset();
+#if GEOFENCE_SUPPORTED
+    _geo.resetCounters();  // meshdevelop fork
+#endif
+  }
   // Read-only access for the MQTT filter-stats publisher.
   const Counters& getCounters(void) const { return _cnt; }
   const FilterPrefs& getPrefs(void) const { return _prefs; }

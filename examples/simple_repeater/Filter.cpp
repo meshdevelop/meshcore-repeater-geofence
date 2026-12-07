@@ -281,9 +281,13 @@ void Filter::handleCommand(FILESYSTEM* fs, char* command, char* reply) {
   int n = mesh::Utils::parseTextParts(command, parts, 6, ' ');
 
 #if GEOFENCE_SUPPORTED
-  // meshdevelop fork: `filter geo ...` is handled by the geofence rule
+  // meshdevelop fork: `filter geo ...` and `filter stats geo` belong to the geofence rule
   if (n >= 2 && strcmp(parts[1], "geo") == 0) {
     _geo.handleCommand(fs, parts + 2, n - 2, reply, FILTER_REPLY_SIZE);
+    return;
+  }
+  if (n == 3 && strcmp(parts[1], "stats") == 0 && strcmp(parts[2], "geo") == 0) {
+    _geo.formatStats(reply, FILTER_REPLY_SIZE, _prefs.dryrun != 0);
     return;
   }
 #endif

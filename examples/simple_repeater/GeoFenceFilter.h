@@ -571,6 +571,47 @@ class GeoFenceFilter {
 
   void resetCounters() { _cnt = Counters(); }
 
+  // `filter stats geo`: what the rule did since boot (or the last stats reset).
+  void formatStats(char* reply, size_t size, bool dryrun) const {
+    snprintf(reply, size, "> Geo stats: %s, checked %lu, judged %lu, %s %lu, ", active() ? "active" : "inactive",
+             (unsigned long)_cnt.checked, (unsigned long)_cnt.judged, dryrun ? "would drop" : "dropped",
+             (unsigned long)_cnt.inside);
+    formatList(reply, size);
+    if (_fetcher != nullptr) {
+      char fetch[80] = "";
+      formatFetch(fetch, sizeof(fetch));
+      bool cut = false;
+      append(reply, size, fetch, &cut);  // whole, or marked as cut
+    }
+  }
+
+  // Short words for the MQTT `filter` message.
+  const char* listStateName() const {
+    switch (_list_state) {
+      case LIST_LOADED: return "loaded";
+      case LIST_BAD: return "bad";
+      case LIST_NO_MEMORY: return "no_memory";
+      default: return "none";
+    }
+  }
+  const char* fetchStateName() const {
+    if (_fetcher == nullptr) return "unsupported";
+    if (_fetching) return "running";
+    switch (_fetch_result) {
+      case FETCH_NEW: return "new";
+      case FETCH_UNCHANGED: return "unchanged";
+      case FETCH_FAILED: return "failed";
+      case FETCH_WAITING: return "waiting";
+      default: return "never";
+    }
+  }
+  const char* fetchDetail() const { return _fetch_detail; }
+  // Seconds since the last download result, or -1 without one.
+  int32_t fetchAgeSecs() const {
+    if (_fetch_result == FETCH_NEVER) return -1;
+    return (int32_t)((_now - _fetch_at) / 1000);
+  }
+
   // `filter geo ...`: args are the words after "geo". Saves when settings change.
   template <typename FS>
   void handleCommand(FS* fs, const char* const* args, int n, char* reply, size_t size) {

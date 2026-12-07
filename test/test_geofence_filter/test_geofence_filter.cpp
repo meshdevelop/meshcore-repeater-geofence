@@ -393,6 +393,28 @@ TEST_F(GeoFilterTest, ChannelBlockListComesFirst) {
   EXPECT_EQ(filter.geo().counters().checked, 0u);  // dropped before the geofence looked
 }
 
+// --- statistics --------------------------------------------------------------------
+
+TEST_F(GeoFilterTest, StatsGeo) {
+  EXPECT_EQ(run("filter stats geo"), "> Geo stats: inactive, checked 0, judged 0, dropped 0, list none");
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  forwards(groupText("Public", PATH_AMS, 2));
+  forwards(groupText("Public", PATH_GRN, 2));
+  EXPECT_EQ(run("filter stats geo"), "> Geo stats: active, checked 2, judged 2, dropped 1, list 4");
+  run("filter dryrun on");
+  EXPECT_EQ(run("filter stats geo"), "> Geo stats: active, checked 2, judged 2, would drop 1, list 4");
+  filter.resetStats();  // `clear stats`
+  EXPECT_EQ(run("filter stats geo"), "> Geo stats: active, checked 0, judged 0, would drop 0, list 4");
+}
+
+TEST_F(GeoFilterTest, OtherStatsTopicsUnchanged) {
+  EXPECT_EQ(run("filter stats").rfind("> filter stats", 0), 0u);
+  EXPECT_EQ(run("filter stats").find("geo"), std::string::npos);  // DMC's help text untouched
+  EXPECT_EQ(run("filter stats channel").find("Geo"), std::string::npos);  // still answered by DMC's code
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

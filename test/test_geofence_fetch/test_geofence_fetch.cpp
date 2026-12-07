@@ -383,6 +383,21 @@ TEST_F(FetchTest, UrlCommands) {
   EXPECT_EQ(run("filter geo url default"), "> Geo: url " GEOFENCE_DEFAULT_URL);
 }
 
+TEST_F(FetchTest, LongestStatsReplyStaysWhole) {
+  run("filter geo 52.37 4.9 15");
+  bootAndStart();
+  fetcher.detail = "new list unknown format 0123456789012";
+  finish(Fetcher::FAILED, t0 + GeoFenceFetch::BOOT_DELAY_MS + 999UL * 3600000UL);
+  char reply[160];
+  geo.formatStats(reply, sizeof(reply), true);
+  std::string r = reply;
+  EXPECT_LT(r.size(), 160u);
+  // either the whole download part or the cut mark, never half of it
+  bool whole = r.find("fetch failed") != std::string::npos && r.find("0123456789012") != std::string::npos;
+  bool marked = r.find("fetch failed") == std::string::npos && r.size() >= 2 && r.substr(r.size() - 2) == " +";
+  EXPECT_TRUE(whole || marked) << r;
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

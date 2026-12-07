@@ -139,4 +139,18 @@ struct MQTTFilterStatsView {
   uint32_t fleet_bad_sig = 0, fleet_denied = 0, fleet_expired = 0;
   uint32_t fleet_rate_limited = 0, fleet_busy_refused = 0;
   uint32_t fleet_acks = 0, fleet_ack_suppressed = 0;
+
+  // --- geofence (meshdevelop fork; left out of the message unless geo_present) ---
+  bool     geo_present = false;
+  bool     geo_enabled = false;
+  bool     geo_active = false;            // enabled, circle set and a list loaded
+  double   geo_radius_km = 0;
+  uint8_t  geo_channels = 0;
+  const char* geo_list = "none";          // none | loaded | bad | no_memory
+  uint32_t geo_list_entries = 0;
+  uint32_t geo_list_built = 0;            // Unix time the list was built, 0 = no list
+  const char* geo_fetch = "unsupported";  // unsupported | never | running | new | unchanged | failed | waiting
+  int32_t  geo_fetch_age_s = -1;          // seconds since the last download result, -1 = none
+  const char* geo_fetch_detail = nullptr; // why it failed or waits
+  uint32_t geo_checked = 0, geo_judged = 0, geo_dropped = 0;
 };

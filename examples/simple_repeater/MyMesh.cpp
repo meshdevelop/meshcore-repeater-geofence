@@ -2572,6 +2572,26 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
   v.fleet_rate_limited = fs.rl_verify + fs.rl_exec; v.fleet_busy_refused = fs.busy;
   v.fleet_acks = fs.acks; v.fleet_ack_suppressed = fs.ack_suppressed;
 
+#if GEOFENCE_SUPPORTED
+  {  // meshdevelop fork: geofence rule
+    const GeoFenceFilter& g = _filter.geo();
+    v.geo_present = true;
+    v.geo_enabled = g.prefs().enabled;
+    v.geo_active = g.active();
+    v.geo_radius_km = g.prefs().radius_km;
+    for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) v.geo_channels += g.prefs().channels[i][0] != '\0';
+    v.geo_list = g.listStateName();
+    v.geo_list_entries = g.list().count();
+    v.geo_list_built = g.list().count() ? g.list().info().generated : 0;
+    v.geo_fetch = g.fetchStateName();
+    v.geo_fetch_age_s = g.fetchAgeSecs();
+    v.geo_fetch_detail = g.fetchDetail();
+    v.geo_checked = g.counters().checked;
+    v.geo_judged = g.counters().judged;
+    v.geo_dropped = g.counters().inside;
+  }
+#endif
+
   char origin[32];
   MQTTBridge::getEffectiveMqttOrigin(_prefs.node_name, _cli.getObserverPrefs(), origin, sizeof(origin));
   char self_pubkey_hex[65];

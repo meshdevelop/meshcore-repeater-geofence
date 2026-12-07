@@ -50,6 +50,7 @@ namespace MQTTFilterStatsJson {
     totals["age"] = v.age_total;
     totals["snr"] = v.snr_total;
     totals["allow"] = v.allow_total;
+    if (v.geo_present) totals["geo"] = v.geo_dropped;   // meshdevelop fork
     root["air_ms"] = v.air_ms;
 
     char key[4];  // two-digit type id, mutable so ArduinoJson copies it
@@ -261,5 +262,23 @@ namespace MQTTFilterStatsJson {
     fl["busy_refused"] = v.fleet_busy_refused;
     fl["acks"] = v.fleet_acks;
     fl["ack_suppressed"] = v.fleet_ack_suppressed;
+
+    // Geofence (meshdevelop fork): only in builds that have it, so DMC's message is unchanged.
+    if (v.geo_present) {
+      JsonObject geo = root["geo"].to<JsonObject>();
+      geo["enabled"] = v.geo_enabled;
+      geo["active"] = v.geo_active;
+      geo["radius_km"] = v.geo_radius_km;
+      geo["channels"] = v.geo_channels;
+      geo["list"] = v.geo_list;                 // static string
+      geo["list_entries"] = v.geo_list_entries;
+      if (v.geo_list_built) geo["list_built"] = v.geo_list_built;
+      geo["fetch"] = v.geo_fetch;               // static string
+      if (v.geo_fetch_age_s >= 0) geo["fetch_age_s"] = v.geo_fetch_age_s;
+      if (v.geo_fetch_detail && v.geo_fetch_detail[0]) geo["fetch_detail"] = v.geo_fetch_detail;
+      geo["checked"] = v.geo_checked;
+      geo["judged"] = v.geo_judged;
+      geo["dropped"] = v.geo_dropped;           // also in totals.geo
+    }
   }
 }
