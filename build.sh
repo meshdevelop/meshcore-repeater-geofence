@@ -293,7 +293,7 @@ build_firmware() {
   export PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS} -DFIRMWARE_BUILD_DATE='\"${FIRMWARE_BUILD_DATE}\"' -DFIRMWARE_VERSION='\"${EMBEDDED_VERSION_STRING}\"' -DOTA_VARIANT='\"$1\"' -DOTA_MANIFEST_BASE='\"${OTA_MANIFEST_BASE_URL}\"' -DOTA_MANIFEST_BASE_STABLE='\"${OTA_MANIFEST_BASE_STABLE_URL}\"' -DOTA_MANIFEST_BASE_DEV='\"${OTA_MANIFEST_BASE_DEV_URL}\"' -DOTA_MANIFEST_BASE_POLL='\"${OTA_MANIFEST_BASE_POLL_URL}\"'${poll_availability_flag}"
 
   # DISABLE_PULL_OTA=1 (for forks): leave out every update-server URL, so `ota update`
-  # answers "OTA not configured" and can never replace the build with an official one.
+  # answers "ERR: online OTA not supported on this build" and can never replace the build with an official one.
   # The manual `start ota` web upload keeps working.
   if [ "${DISABLE_PULL_OTA:-}" = "1" ]; then
     local ota_base_flag=" -DOTA_MANIFEST_BASE(_STABLE|_DEV|_POLL)?='\"[^\"]*\"'"
