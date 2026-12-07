@@ -1052,6 +1052,14 @@ filter geo                      # > Geo: on 52.37000,4.90000 15km, list 6014, dr
 
 **The list.** Without a list (`filter geo list` says `list none`), or with one that fails its checks (`list bad (...)`), nothing is dropped. The list is held in PSRAM; `list no memory` means it could not be.
 
+**Downloading it** (Observer builds, which have Wi-Fi). 90 seconds after boot, and then once a day while the geofence is on, the repeater fetches `version.txt` from the list URL (`filter geo url`, HTTPS only) and downloads `repeaters.bin` only when its checksum differs from the list in use, so most days nothing is written to flash. The download streams to `/geofence.tmp` and is checked on the way (header, size, checksum), then read back and checked in full before it replaces the list in memory and `/geofence.bin`; anything wrong and the old list stays. It runs in its own task, so forwarding carries on, and the MQTT bridge is left running: a download only starts when the internal heap has room for one more TLS session, otherwise it waits and tries again in 5 minutes. A failed download is retried after an hour. `filter geo update` fetches right away, even while the geofence is off.
+
+```
+filter geo list     # > Geo: list 6014, built 2026-12-06 12:41Z, checked 3h ago, unchanged
+                    # > Geo: list none, fetch waiting: low memory 58k/20k
+                    # > Geo: list 6014, built 2026-12-06 12:41Z, fetch failed 12m ago: list HTTP 404
+```
+
 **Settings** are stored in `/geofence_prefs`, a file of their own with a magic and a version, so they survive DMC adding fields to `/filter_prefs`.
 
 ## Limits
