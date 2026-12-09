@@ -9,7 +9,7 @@ name: rmb build (Heltec V4 Observer)
 
 on:
   push:
-    branches: ["feature/**"]
+    branches: ["feat/**"]
     tags: ["rmb-v*"]
   workflow_dispatch:
     inputs:
