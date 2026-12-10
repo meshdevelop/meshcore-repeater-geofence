@@ -15,6 +15,7 @@
 #include "PathBlock.h"
 #include "SenderRules.h"
 #include "GeoFenceFilter.h"  // meshdevelop fork: geofence rule
+#include "LoopFilter.h"      // meshdevelop fork: repeated-hop rule
 
 #define FILTER_PREFS_FILE    "/filter_prefs"
 
@@ -96,6 +97,7 @@ class Filter {
 #if GEOFENCE_SUPPORTED
   GeoFenceFilter _geo;  // meshdevelop fork: geofence rule, own settings file
 #endif
+  LoopFilter _loop;     // meshdevelop fork: repeated-hop rule, own settings file
 
   // Every drop funnels through here so dry-run and the airtime estimate apply
   // to every reason alike. Returns the forwarding verdict.
@@ -139,6 +141,7 @@ public:
 #if GEOFENCE_SUPPORTED
   GeoFenceFilter& geo() { return _geo; }
 #endif
+  const LoopFilter& loopCheck() const { return _loop; }  // meshdevelop fork
   void resetPrefs(void) {
     _prefs = FilterPrefs();
     _advert.setWindowHours(0);
@@ -152,6 +155,7 @@ public:
 #if GEOFENCE_SUPPORTED
     _geo.resetCounters();  // meshdevelop fork
 #endif
+    _loop.resetCounters();  // meshdevelop fork
   }
   // Read-only access for the MQTT filter-stats publisher.
   const Counters& getCounters(void) const { return _cnt; }

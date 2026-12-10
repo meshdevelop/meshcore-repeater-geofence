@@ -1066,6 +1066,28 @@ filter geo list     # > Geo: list 6014, built 2026-12-06 12:41Z, checked 3h ago,
 
 **Settings** are stored in `/geofence_prefs`, a file of their own with a magic and a version, so they survive DMC adding fields to `/filter_prefs`.
 
+## Repeated hops
+
+*Added in the meshdevelop fork (`meshdevelop/meshcore-repeater-geofence`); not part of DMC firmware. All boards.*
+
+A repeater relays a flood only once, so a path in which the same repeater hash occurs twice means the packet went round a loop somewhere, or the path was forged. Either way, relaying it again only spends airtime. With the rule on, such a flood is dropped.
+
+```
+filter loop on                  # off by default
+filter loop                     # > Loop: on, dropped 12
+filter stats loop               # > Loop stats: on, dropped 12, top 05:9 04:3
+```
+
+**What it touches.** Every flood (and transport flood) with a 2- or 3-byte path, whatever its payload type: group texts, adverts, DMs, requests. A 1-byte path is never judged: one byte matches repeaters everywhere, so a repeat there is no sign of a loop. Direct-routed packets and packets involving ACL contacts are never touched, as with every rule. The check needs no decryption and no list.
+
+**Not `loop.detect`.** `set loop.detect` (DMC's NL settings use `minimal`) counts how often *this* repeater's own hash is already in the path. The repeated-hop rule looks at every hash, so it also catches a loop between two other repeaters before it reaches this one. Both can be on.
+
+**Where it runs.** Right after the minimal path hash size (`filter hash`) and before the path block list, the hop limits and the rate limits, so a looped packet never uses up a rate budget. Drops go through the same path as every other rule: `filter dryrun on` counts them without dropping, and they add to the saved airtime. With `filter off` the rule is off too.
+
+**Statistics.** `filter stats loop` gives the total and the three payload types with most drops (two-digit type numbers, as in `filter types`); `would drop` under dry run. The `filter` summary line is unchanged. The counts go out in the MQTT `filter` message as `totals.loop` and a `loop` block (see [loop](#loop-meshdevelop-fork) below).
+
+**Settings** are stored in `/loop_prefs`, a file of their own with a magic and a version, like the geofence's. `filter reset` leaves it.
+
 ## Limits
 
 Counters saturate rather than wrap, so a busy repeater reports `4294967295`
@@ -1262,6 +1284,24 @@ circle is not published.
 | `geo.list` / `list_entries` / `list_built` | `none`, `loaded`, `bad` or `no_memory`; repeaters in the list; Unix time it was built (absent without a list). |
 | `geo.fetch` / `fetch_age_s` / `fetch_detail` | Last download: `unsupported` (no Wi-Fi build), `never`, `running`, `new`, `unchanged`, `failed` or `waiting`; seconds since; why it failed or waits. |
 | `geo.checked` / `judged` | Group texts on a watched channel (any channel with `*`) with a 2- or 3-byte path, and those of which at least one hop could be placed. |
+
+Counters reset with `clear stats` and on reboot, like the others.
+
+### loop (meshdevelop fork)
+
+Only in builds with the [repeated-hop rule](#repeated-hops); DMC builds publish
+neither `loop` nor `totals.loop`, and nothing else in the message changes.
+
+```json
+"totals": { ..., "loop": 12 },
+"loop": { "enabled": true, "dropped": 12, "types": { "04": 3, "05": 9 } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `totals.loop` / `loop.dropped` | Floods with the same 2- or 3-byte hash twice in their path: dropped, or counted only under dry run. Included in `air_ms`. |
+| `loop.enabled` | `filter loop on`. |
+| `loop.types` | Drops per payload type (two-digit type number); types without drops are left out. |
 
 Counters reset with `clear stats` and on reboot, like the others.
 

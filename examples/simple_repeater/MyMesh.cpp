@@ -2592,6 +2592,13 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
     v.geo_dropped = g.counters().inside;
   }
 #endif
+  {  // meshdevelop fork: repeated-hop rule
+    const LoopFilter& lf = _filter.loopCheck();
+    v.loop_present = true;
+    v.loop_enabled = lf.enabled();
+    v.loop_dropped = lf.counters().dropped;
+    for (int i = 0; i < LOOP_TYPE_COUNT && i < 16; i++) v.loop_type[i] = lf.counters().type[i];
+  }
 
   char origin[32];
   MQTTBridge::getEffectiveMqttOrigin(_prefs.node_name, _cli.getObserverPrefs(), origin, sizeof(origin));

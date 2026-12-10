@@ -531,6 +531,25 @@ filter stats hops
 
 **Note:** Drops a group text on a listed channel (default: Public, up to 4; `*` = every channel) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Observer builds download the list 90 s after boot and then daily while the geofence is on, and only when free memory allows a TLS connection; a failed download keeps the old list. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
 
+
+---
+
+### Repeated hops (meshdevelop fork)
+**Usage:**
+- `filter loop` — status: on/off and drops
+- `filter loop on` / `filter loop off`
+- `filter stats loop` — drops since boot or `clear stats`, and the three payload types with most drops
+- `filter loop help`
+
+**Example:**
+```text
+filter loop
+> Loop: on, dropped 12
+filter stats loop
+> Loop stats: on, dropped 12, top 05:9 04:3
+```
+
+**Note:** Off by default. When on, a flood whose path holds the same 2- or 3-byte repeater hash twice is not relayed, whatever its payload type. 1-byte paths and direct-routed packets are never judged. Unlike `set loop.detect`, which only counts this repeater's own hash, it catches a loop between any repeaters on the way. Runs right after `filter hash`, before the path block list and the rate limits. The setting is kept in `/loop_prefs`, apart from the other filter settings, and `filter reset` leaves it. Follows `filter on/off` and `filter dryrun` (`would drop` in `filter stats loop`). See "Repeated hops" in `docs/packet_filter_reference.md`.
 ---
 
 ### Message age limit

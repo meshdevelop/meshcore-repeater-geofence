@@ -77,6 +77,9 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
     return drop(packet);
   }
 
+  // meshdevelop fork: the same repeater hash twice in a 2/3-byte path (a loop)
+  if (_loop.dropsPacket(packet)) return drop(packet);
+
   // blocked path prefixes (a rogue upstream repeater)
   int path_slot = FilterPath::findMatch(packet->path, packet->getPathHashSize(), packet->getPathHashCount(),
                                         _prefs.path_block, FILTER_PATH_COUNT);
@@ -291,6 +294,15 @@ void Filter::handleCommand(FILESYSTEM* fs, char* command, char* reply) {
     return;
   }
 #endif
+  // meshdevelop fork: `filter loop ...` and `filter stats loop` belong to the repeated-hop rule
+  if (n >= 2 && strcmp(parts[1], "loop") == 0) {
+    _loop.handleCommand(fs, parts + 2, n - 2, reply, FILTER_REPLY_SIZE);
+    return;
+  }
+  if (n == 3 && strcmp(parts[1], "stats") == 0 && strcmp(parts[2], "loop") == 0) {
+    LoopFilter::formatStats(reply, FILTER_REPLY_SIZE, _loop.enabled(), _prefs.dryrun != 0, _loop.counters());
+    return;
+  }
 
   if (n <= 1) {
     FilterStat::formatSummary(reply, FILTER_REPLY_SIZE, _cnt, _prefs.filter_enabled, _prefs.dryrun);
@@ -1023,6 +1035,7 @@ bool Filter::load(FILESYSTEM* fs) {
 #if GEOFENCE_SUPPORTED
   _geo.load(fs);  // meshdevelop fork: own settings file, plus the location list
 #endif
+  _loop.load(fs);  // meshdevelop fork: own settings file
 
   if (fs == nullptr || !fs->exists(FILTER_PREFS_FILE)) return true;
 

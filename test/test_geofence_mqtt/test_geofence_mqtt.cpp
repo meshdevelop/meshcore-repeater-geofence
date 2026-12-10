@@ -235,6 +235,16 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
          (unsigned)with, (unsigned)PUBLISH_BUFFER);
   EXPECT_LT(with - without, 400u);
   EXPECT_LT(with, PUBLISH_BUFFER);
+
+  // the repeated-hop rule (meshdevelop fork) on top, every type counted
+  v.loop_present = true;
+  v.loop_enabled = true;
+  v.loop_dropped = 4294967295u;
+  for (int i = 0; i < 16; i++) v.loop_type[i] = 4294967295u;
+  size_t with_loop = render(v).size();
+  printf("worst-case filter payload: %u bytes with the repeated-hop rule too\n", (unsigned)with_loop);
+  EXPECT_LT(with_loop - with, 400u);
+  EXPECT_LT(with_loop, PUBLISH_BUFFER);
 }
 
 int main(int argc, char** argv) {

@@ -51,6 +51,7 @@ namespace MQTTFilterStatsJson {
     totals["snr"] = v.snr_total;
     totals["allow"] = v.allow_total;
     if (v.geo_present) totals["geo"] = v.geo_dropped;   // meshdevelop fork
+    if (v.loop_present) totals["loop"] = v.loop_dropped;  // meshdevelop fork
     root["air_ms"] = v.air_ms;
 
     char key[4];  // two-digit type id, mutable so ArduinoJson copies it
@@ -280,6 +281,19 @@ namespace MQTTFilterStatsJson {
       geo["checked"] = v.geo_checked;
       geo["judged"] = v.geo_judged;
       geo["dropped"] = v.geo_dropped;           // also in totals.geo
+    }
+
+    // Repeated-hop rule (meshdevelop fork): only in builds that have it.
+    if (v.loop_present) {
+      JsonObject lp = root["loop"].to<JsonObject>();
+      lp["enabled"] = v.loop_enabled;
+      lp["dropped"] = v.loop_dropped;           // also in totals.loop
+      JsonObject types = lp["types"].to<JsonObject>();
+      for (int i = 0; i < 16; i++) {
+        if (v.loop_type[i] == 0) continue;
+        snprintf(key, sizeof(key), "%02d", i);
+        types[key] = v.loop_type[i];
+      }
     }
   }
 }
