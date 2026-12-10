@@ -2579,7 +2579,8 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
     v.geo_enabled = g.prefs().enabled;
     v.geo_active = g.active();
     v.geo_radius_km = g.prefs().radius_km;
-    for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) v.geo_channels += g.prefs().channels[i][0] != '\0';
+    v.geo_channels = g.namedChannelCount();
+    v.geo_all_channels = g.allChannels();
     v.geo_list = g.listStateName();
     v.geo_list_entries = g.list().count();
     v.geo_list_built = g.list().count() ? g.list().info().generated : 0;

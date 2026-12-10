@@ -227,7 +227,7 @@ TEST_F(GeoFilterTest, Channels) {
   EXPECT_EQ(run("filter geo channel"), "> Geo: channels Public");
   EXPECT_EQ(run("filter geo channel add #test"), "> Geo: channel #test added");
   EXPECT_EQ(run("filter geo channel add #test"), "> Geo: channel #test already listed");
-  EXPECT_EQ(run("filter geo channel add test"), "> Geo: error channel is #name or Public");
+  EXPECT_EQ(run("filter geo channel add test"), "> Geo: error channel is #name, Public or *");
   EXPECT_EQ(run("filter geo channel list"), "> Geo: channels Public,#test");
   EXPECT_EQ(run("filter geo channel remove Public"), "> Geo: channel Public removed");
   EXPECT_EQ(run("filter geo channel remove Public"), "> Geo: channel Public not listed");
@@ -251,7 +251,7 @@ TEST_F(GeoFilterTest, LongChannelNamesStayInsideTheReply) {
   run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaa3");
   run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaa4");
   EXPECT_EQ(run("filter geo channel add #aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),  // 32 characters
-            "> Geo: error channel is #name or Public");
+            "> Geo: error channel is #name, Public or *");
   std::string status = run("filter geo");
   EXPECT_NE(status.find("aa1"), std::string::npos) << status;
   EXPECT_NE(status.find(" +"), std::string::npos) << status;  // marked as cut
@@ -361,6 +361,79 @@ TEST_F(GeoFilterTest, ListedHashtagChannel) {
   EXPECT_FALSE(forwards(groupText("#test", PATH_AMS, 2)));
   run("filter geo channel remove #test");
   EXPECT_TRUE(forwards(groupText("#test", PATH_AMS, 2)));
+}
+
+TEST_F(GeoFilterTest, AllChannelsCommands) {
+  EXPECT_EQ(run("filter geo channel add *"), "> Geo: channel * added");
+  EXPECT_EQ(run("filter geo channel add *"), "> Geo: channel * already listed");
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels * (all group texts), kept: Public");
+  EXPECT_EQ(run("filter geo"), "> Geo: off no circle, list none, dropped 0 of 0, ch *");
+  EXPECT_TRUE(filter.geo().allChannels());
+  EXPECT_EQ(filter.geo().namedChannelCount(), 1);
+  // kept in the settings file
+  Filter again{acl, clock};
+  ASSERT_TRUE(again.load(&fs));
+  EXPECT_TRUE(again.geo().allChannels());
+  EXPECT_EQ(run(again, "filter geo channel"), "> Geo: channels * (all group texts), kept: Public");
+  EXPECT_EQ(run("filter geo channel remove *"), "> Geo: channel * removed");
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels Public");
+  EXPECT_FALSE(filter.geo().allChannels());
+  // * alone
+  run("filter geo channel remove Public");
+  run("filter geo channel add *");
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels * (all group texts)");
+  // * takes a slot like any entry
+  run("filter geo channel add #a");
+  run("filter geo channel add #b");
+  run("filter geo channel add #c");
+  EXPECT_EQ(run("filter geo channel add #d"), "> Geo: error channel list full (4)");
+}
+
+TEST_F(GeoFilterTest, AllChannelsJudgesEveryGroupText) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  run("filter geo channel add *");
+  // any channel, hashtag or private, with no key known here
+  EXPECT_FALSE(forwards(groupText("#other", PATH_AMS, 2)));
+  mesh::Packet priv = groupText("Public", PATH_AMS, 2);
+  priv.payload[0] ^= 0x5a;      // another channel's hash byte
+  priv.payload[PATH_HASH_SIZE] ^= 0xff;  // and a MAC no listed key opens
+  EXPECT_FALSE(forwards(priv));
+  EXPECT_FALSE(forwards(groupText("Public", PATH_AMS, 2)));
+  EXPECT_TRUE(forwards(groupText("#other", PATH_GRN, 2)));
+  // still not judged: 1-byte paths and zero-hop packets
+  EXPECT_TRUE(forwards(groupText("#other", {0xaa, 0xaa, 0xcc}, 1)));
+  EXPECT_TRUE(forwards(groupText("#other", {}, 2)));
+  EXPECT_EQ(filter.geo().counters().checked, 4u);
+  EXPECT_EQ(filter.geo().counters().inside, 3u);
+  // removing * brings back the named list (Public)
+  run("filter geo channel remove *");
+  EXPECT_TRUE(forwards(groupText("#other", PATH_AMS, 2)));
+  EXPECT_FALSE(forwards(groupText("Public", PATH_AMS, 2)));
+}
+
+TEST_F(GeoFilterTest, AllChannelsLeavesOtherTypesAlone) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  run("filter geo channel add *");
+  mesh::Packet p = groupText("#other", PATH_AMS, 2);
+  p.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT);
+  EXPECT_TRUE(forwards(p));
+  p.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_DATA << PH_TYPE_SHIFT);
+  EXPECT_TRUE(forwards(p));
+  EXPECT_EQ(filter.geo().counters().checked, 0u);
+}
+
+TEST_F(GeoFilterTest, AllChannelsInDryRun) {
+  installList(testList());
+  run("filter on");
+  run("filter dryrun on");
+  run("filter geo 52.37 4.9 15");
+  run("filter geo channel add *");
+  EXPECT_TRUE(forwards(groupText("#other", PATH_AMS, 2)));
+  EXPECT_EQ(filter.geo().counters().inside, 1u);
 }
 
 TEST_F(GeoFilterTest, InactiveWithoutListOrWhenOff) {

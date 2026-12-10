@@ -270,6 +270,7 @@ namespace MQTTFilterStatsJson {
       geo["active"] = v.geo_active;
       geo["radius_km"] = v.geo_radius_km;
       geo["channels"] = v.geo_channels;
+      if (v.geo_all_channels) geo["all_channels"] = true;  // only when set
       geo["list"] = v.geo_list;                 // static string
       geo["list_entries"] = v.geo_list_entries;
       if (v.geo_list_built) geo["list_built"] = v.geo_list_built;

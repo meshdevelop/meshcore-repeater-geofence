@@ -166,6 +166,19 @@ TEST(GeoFenceMqtt, PublishesTheBlockAndTheTotal) {
   EXPECT_EQ(g["dropped"].as<uint32_t>(), 12u);
 }
 
+TEST(GeoFenceMqtt, AllChannelsOnlyWhenSet) {
+  MQTTFilterStatsView v;
+  envelope(v);
+  geo(v);
+  JsonDocument doc;
+  deserializeJson(doc, render(v));
+  EXPECT_TRUE(doc["geo"]["all_channels"].isNull());
+  v.geo_all_channels = true;
+  deserializeJson(doc, render(v));
+  EXPECT_TRUE(doc["geo"]["all_channels"].as<bool>());
+  EXPECT_EQ(doc["geo"]["channels"].as<int>(), 2);
+}
+
 TEST(GeoFenceMqtt, OptionalFieldsOnlyWhenKnown) {
   MQTTFilterStatsView v;
   envelope(v);
@@ -209,7 +222,8 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
   size_t without = render(v).size();
   geo(v);
   v.geo_radius_km = 499.999;
-  v.geo_channels = 4;
+  v.geo_channels = 3;
+  v.geo_all_channels = true;
   v.geo_list = "no_memory";
   v.geo_list_entries = v.geo_list_built = 4294967295u;
   v.geo_fetch = "unsupported";

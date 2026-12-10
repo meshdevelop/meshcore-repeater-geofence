@@ -40,6 +40,7 @@
 #define GEOFENCE_TMP_FILE   "/geofence.tmp"
 
 #define GEOFENCE_CHANNEL_COUNT 4
+#define GEOFENCE_ALL_CHANNELS  "*"  // list entry: every group text, whatever its channel
 #define GEOFENCE_NAME_SIZE     32
 #define GEOFENCE_MAX_LIST_SIZE (256u * 1024u)  // ~37k repeaters; a bigger file is refused
 #define GEOFENCE_MIN_KM        0.1
@@ -48,7 +49,7 @@
 #include "GeoFenceHttps.h"  // ESP32 observer builds only; needs the defines above
 
 static const char GEOFENCE_HELP[] =
-    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name>|list|update|url [<url>|default]]";
+    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|list|update|url [<url>|default]]";
 
 struct GeoFencePrefs {
   bool enabled = false;
@@ -138,7 +139,7 @@ class GeoFenceFilter {
   enum FetchResult : uint8_t { FETCH_NEVER, FETCH_NEW, FETCH_UNCHANGED, FETCH_FAILED, FETCH_WAITING };
 
   struct Counters {
-    uint32_t checked = 0;  // group texts on a listed channel with a 2/3-byte path
+    uint32_t checked = 0;  // group texts on a listed channel (or any, with *) with a 2/3-byte path
     uint32_t judged = 0;   // ... of which at least one hop could be placed
     uint32_t inside = 0;   // ... of which started inside: dropped (or would be, in dry run)
   };
@@ -184,8 +185,11 @@ class GeoFenceFilter {
 
   static bool validChannelName(const char* name) {
     return name != nullptr && strlen(name) < GEOFENCE_NAME_SIZE &&
-           (strcmp(name, "Public") == 0 || ChannelKey::isHashtagName(name));
+           (strcmp(name, "Public") == 0 || strcmp(name, GEOFENCE_ALL_CHANNELS) == 0 ||
+            ChannelKey::isHashtagName(name));
   }
+
+  static bool isAll(const char* name) { return strcmp(name, GEOFENCE_ALL_CHANNELS) == 0; }
 
   void deriveKeys() {
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
@@ -193,10 +197,14 @@ class GeoFenceFilter {
     }
   }
 
+  // With * every group text counts and no key is needed: the path the verdict
+  // rests on is outside the encryption. Otherwise the MAC must check out under
+  // a listed channel's key.
   bool onListedChannel(const mesh::Packet* packet) const {
+    if (allChannels()) return true;
     uint8_t hash = packet->payload[0];
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
-      if (_prefs.channels[i][0] == '\0' || _keys[i].hash != hash) continue;
+      if (_prefs.channels[i][0] == '\0' || isAll(_prefs.channels[i]) || _keys[i].hash != hash) continue;
       uint8_t data[MAX_PACKET_PAYLOAD + 1];
       if (mesh::Utils::MACThenDecrypt(_keys[i].secret, data, &packet->payload[PATH_HASH_SIZE],
                                       packet->payload_len - PATH_HASH_SIZE) > 0)
@@ -250,8 +258,22 @@ class GeoFenceFilter {
     }
   }
 
-  void formatChannels(char* reply, size_t size) const {
+  // With * listed the status line shows just "*": the named channels then make no
+  // difference. `channel list` (named = true) also shows the names kept for
+  // when * is removed.
+  void formatChannels(char* reply, size_t size, bool named = false) const {
     bool cut = false, any = false;
+    if (allChannels()) {
+      append(reply, size, named ? "* (all group texts)" : "*", &cut);
+      if (!named) return;
+      for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
+        if (_prefs.channels[i][0] == '\0' || isAll(_prefs.channels[i])) continue;
+        append(reply, size, any ? "," : ", kept: ", &cut);
+        append(reply, size, _prefs.channels[i], &cut);
+        any = true;
+      }
+      return;
+    }
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
       if (_prefs.channels[i][0] == '\0') continue;
       append(reply, size, any ? "," : "", &cut);
@@ -402,6 +424,19 @@ class GeoFenceFilter {
   GeoFenceFilter& operator=(const GeoFenceFilter&) = delete;
 
   const GeoFencePrefs& prefs() const { return _prefs; }
+  // * is listed: every group text is judged, whatever its channel.
+  bool allChannels() const {
+    for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++)
+      if (isAll(_prefs.channels[i])) return true;
+    return false;
+  }
+  // Named channels listed (* not counted).
+  uint8_t namedChannelCount() const {
+    uint8_t n = 0;
+    for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++)
+      n += _prefs.channels[i][0] != '\0' && !isAll(_prefs.channels[i]);
+    return n;
+  }
   const Counters& counters() const { return _cnt; }
   ListState listState() const { return _list_state; }
   const GeoFence::LocationList& list() const { return _list; }
@@ -701,7 +736,7 @@ class GeoFenceFilter {
   void handleChannel(FS* fs, const char* const* args, int n, char* reply, size_t size) {
     if (n == 0 || (n == 1 && strcmp(args[0], "list") == 0)) {
       snprintf(reply, size, "> Geo: channels ");
-      formatChannels(reply, size);
+      formatChannels(reply, size, true);
       return;
     }
     if (n != 2 || (strcmp(args[0], "add") != 0 && strcmp(args[0], "remove") != 0)) {
@@ -719,7 +754,7 @@ class GeoFenceFilter {
     }
     if (strcmp(args[0], "add") == 0) {
       if (!validChannelName(name)) {
-        snprintf(reply, size, "> Geo: error channel is #name or Public");
+        snprintf(reply, size, "> Geo: error channel is #name, Public or *");
         return;
       }
       if (found >= 0) {

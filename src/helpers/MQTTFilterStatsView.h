@@ -145,7 +145,8 @@ struct MQTTFilterStatsView {
   bool     geo_enabled = false;
   bool     geo_active = false;            // enabled, circle set and a list loaded
   double   geo_radius_km = 0;
-  uint8_t  geo_channels = 0;
+  uint8_t  geo_channels = 0;              // named channels listed
+  bool     geo_all_channels = false;      // "*" listed: every group text is judged
   const char* geo_list = "none";          // none | loaded | bad | no_memory
   uint32_t geo_list_entries = 0;
   uint32_t geo_list_built = 0;            // Unix time the list was built, 0 = no list

@@ -1044,11 +1044,13 @@ Spam that keeps coming from one area can be recognised by where it enters the me
 filter geo 52.37 4.90 15        # 15 km around Amsterdam, switches it on
 filter geo channel add #test    # Public is listed by default; up to 4
 filter geo                      # > Geo: on 52.37000,4.90000 15km, list 6014, dropped 12 of 340, ch Public,#test
+filter geo channel add *        # every group text, whatever its channel
+filter geo channel              # > Geo: channels * (all group texts), kept: Public,#test
 ```
 
 **How a path is judged.** Each hop hash is looked up in a list of repeater locations (`/geofence.bin`, the `repeaters.bin` published by `meshdevelop/meshcore-repeater-locations`; prefix plus coordinates of the repeaters on the MeshCore map in and around the Netherlands). A hop whose matches are all inside the circle votes inside, all outside votes outside. A hop with matches on both sides is settled by its nearest hop with a single match (within 80 km, and at least twice as close as the other candidate); failing that, hop 1 votes inside, later hops don't vote. The first three voting hops decide by majority; a tie, or no vote, keeps the packet. A 3-byte hop 1 that matches exactly one repeater decides alone. A hash that occurs twice in one path is a forged prefix: it counts once, and only towards inside. 1-byte paths are not judged: a 1-byte hash matches repeaters everywhere.
 
-**What it touches.** Only flood group texts on a listed channel (matched on the hash byte and the MAC, like the channel block list), with a 2- or 3-byte path. It runs after the channel block list and before the content rules, so it needs no decryption. Drops go through the same path as every other rule: `filter dryrun on` counts them without dropping, and they add to the saved airtime. With `filter off` the geofence is off too.
+**What it touches.** Only flood group texts on a listed channel (matched on the hash byte and the MAC, like the channel block list), with a 2- or 3-byte path. With `*` listed, every flood group text counts, private channels included: the verdict rests on the path, which is outside the encryption, so no key is needed. The named channels stay in the list for when `*` is removed, and `*` takes one of the 4 slots. Group data (`GRP_DATA`), direct messages and every other type are never touched. It runs after the channel block list and before the content rules, so it needs no decryption. Drops go through the same path as every other rule: `filter dryrun on` counts them without dropping, and they add to the saved airtime. With `filter off` the geofence is off too.
 
 **The list.** Without a list (`filter geo list` says `list none`), or with one that fails its checks (`list bad (...)`), nothing is dropped. The list is held in PSRAM; `list no memory` means it could not be.
 
@@ -1246,7 +1248,7 @@ circle is not published.
 
 ```json
 "totals": { ..., "geo": 12 },
-"geo": { "enabled": true, "active": true, "radius_km": 15, "channels": 1,
+"geo": { "enabled": true, "active": true, "radius_km": 15, "channels": 1, "all_channels": true,
          "list": "loaded", "list_entries": 6014, "list_built": 1796169600,
          "fetch": "unchanged", "fetch_age_s": 10800,
          "checked": 340, "judged": 300, "dropped": 12 }
@@ -1256,10 +1258,10 @@ circle is not published.
 | --- | --- |
 | `totals.geo` / `geo.dropped` | Group texts whose path started inside the circle: dropped, or counted only under dry run. Included in `air_ms`. |
 | `geo.enabled` / `active` | Switched on; and actually judging (circle set and a list loaded). |
-| `geo.radius_km` / `channels` | The radius, and how many channels the rule watches. |
+| `geo.radius_km` / `channels` / `all_channels` | The radius; how many named channels are listed; `true` when `*` is listed and every group text is judged (absent otherwise). |
 | `geo.list` / `list_entries` / `list_built` | `none`, `loaded`, `bad` or `no_memory`; repeaters in the list; Unix time it was built (absent without a list). |
 | `geo.fetch` / `fetch_age_s` / `fetch_detail` | Last download: `unsupported` (no Wi-Fi build), `never`, `running`, `new`, `unchanged`, `failed` or `waiting`; seconds since; why it failed or waits. |
-| `geo.checked` / `judged` | Group texts on a watched channel with a 2- or 3-byte path, and those of which at least one hop could be placed. |
+| `geo.checked` / `judged` | Group texts on a watched channel (any channel with `*`) with a 2- or 3-byte path, and those of which at least one hop could be placed. |
 
 Counters reset with `clear stats` and on reboot, like the others.
 

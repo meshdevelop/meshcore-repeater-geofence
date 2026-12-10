@@ -520,15 +520,16 @@ filter stats hops
 - `filter stats geo` — checked, judged and dropped since boot or `clear stats`
 - `filter geo url [<url>|default]` — where the list is downloaded from
 - `filter geo channel [list]`
-- `filter geo channel add|remove <Public|#name>`
+- `filter geo channel add|remove <Public|#name|*>`
 - `filter geo help`
 
 **Parameters:**
 - `lat`, `lon`: the centre, decimal degrees.
 - `km`: the radius, `0.1`–`500`.
+- `*`: every group text, whatever its channel (private ones included); the named channels are kept but make no difference while `*` is listed.
 - `url`: an `https://` base URL holding `version.txt` and `repeaters.bin`; default `https://meshdevelop.github.io/meshcore-repeater-locations`.
 
-**Note:** Drops a group text on a listed channel (default: Public, up to 4) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Observer builds download the list 90 s after boot and then daily while the geofence is on, and only when free memory allows a TLS connection; a failed download keeps the old list. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
+**Note:** Drops a group text on a listed channel (default: Public, up to 4; `*` = every channel) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Observer builds download the list 90 s after boot and then daily while the geofence is on, and only when free memory allows a TLS connection; a failed download keeps the old list. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
 
 ---
 
