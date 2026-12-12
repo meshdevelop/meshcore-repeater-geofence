@@ -767,6 +767,7 @@ Refer to the node's manual for the correct settings to use.
 **Notes:**
 - This controls the external LoRa FEM receive-path LNA where the board supports it.
 - This is separate from `radio.rxgain`, which controls the radio chip receive gain mode.
+- The LNA raises every level the radio reports, noise included, by roughly 15–20 dB; SNR is not affected. On repeaters (meshdevelop fork) a successful `set` restarts the noise floor estimate as soon as the radio is idle, so the reported noise floor follows the new state within a minute or two. Without that, the estimate only accepts samples below its current value + 14 dB and cannot follow the jump when the LNA is switched on.
 
 ---
 

@@ -19,6 +19,10 @@
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
 #include <SHA256.h>
+#include "FemRxGainChange.h"  // meshdevelop fork: noise floor reset after an LNA change
+
+// meshdevelop fork: one repeater per firmware, so a file-level flag keeps MyMesh.h untouched.
+static FemRxGainChange::PendingReset s_fem_nf_reset;
 
 /* ------------------------------ Config -------------------------------- */
 
@@ -2257,6 +2261,8 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     if (sets_clock && memcmp(reply, "OK", 2) == 0) {
       _mesh_clock.markExternal(MeshClock::SRC_ADMIN);
     }
+    // meshdevelop fork: the noise floor estimate can't follow the LNA switching on; restart it
+    if (FemRxGainChange::isChange(command, reply)) s_fem_nf_reset.mark();
   }
 }
 
@@ -2787,6 +2793,10 @@ void MyMesh::loop() {
   // MQTT processing runs in a separate FreeRTOS task on Core 0, so we don't call bridge.loop() here
   mesh::Mesh::loop();
   radio2Loop();
+  s_fem_nf_reset.poll(isSending() || _radio->isReceiving(), [this] {  // meshdevelop fork, see FemRxGainChange.h
+    _radio->resetAGC();
+    return _radio->getNoiseFloor();
+  });
 
 #ifdef WITH_MQTT_BRIDGE
   _bridge_ctl.poll(*this, bridge);
