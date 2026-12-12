@@ -100,7 +100,7 @@ filter geo off                  # uitzetten; de cirkel blijft bewaard
 
 **Statistieken.** `filter stats geo`, bijvoorbeeld `Geo stats: active, checked 78, judged 78, would drop 59, list 6071, …`: bekeken groepsberichten, die waarvan het pad kon worden geplaatst, en die die binnen de cirkel begonnen.
 
-**Beschikbaarheid.** Alleen op ESP32-builds; nRF52-, STM32- en RP2040-boards hebben niet genoeg geheugen voor de lijst. De lijst wordt alleen gedownload door observer-builds met wifi.
+**Beschikbaarheid.** Alleen op ESP32-builds; nRF52-, STM32- en RP2040-boards hebben niet genoeg geheugen voor de lijst. De lijst wordt alleen gedownload door observer-builds met wifi. De SenseCAP Solar-build van deze fork heeft daarom wel de luscontrole, maar niet de geofence.
 
 ### Herhaalde hops: pakketten tegenhouden die een rondje hebben gelopen
 
@@ -127,7 +127,14 @@ Een Heltec V4-observer bij Groningen, eerst een nacht op een bureau en daarna in
 
 ### De firmware
 
-Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), op dit moment voor de Heltec V4 MQTT-observer. Vanaf de observer-firmware van DMC werk je bij via wifi met `start ota` en upload je de gewone `.bin` (niet de `-merged.bin`, die is voor flashen via de kabel). Terug naar DMC gaat op dezelfde manier, en alle instellingen blijven bewaard.
+Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), voor twee boards:
+
+| Board | Bestanden | Toevoegingen van de fork | Installeren |
+| --- | --- | --- | --- |
+| Heltec V4 MQTT-observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence en luscontrole | Vanaf de observer-firmware van DMC bijwerken via wifi met `start ota` en de gewone `.bin` uploaden (niet de `-merged.bin`, die is voor flashen via de kabel). |
+| SenseCAP Solar-repeater (nRF52) | `SenseCap_Solar_repeater-…` | Alleen luscontrole | De `.uf2` via USB, of de `.zip` via Bluetooth DFU, zoals bij de SenseCAP-firmware van DMC. Nog niet getest op echte hardware: laat graag weten hoe het gaat. |
+
+Terug naar de firmware van DMC gaat op dezelfde manier, en alle instellingen blijven bewaard.
 
 Een voorstel om mee te beginnen, in proefdraaimodus tot de aantallen er goed uitzien:
 
@@ -138,7 +145,7 @@ filter hash 2
 filter hops 2 16
 filter hops 3 16
 filter hops 8 16
-filter geo <lat> <lon> <km>
+filter geo <lat> <lon> <km>     # alleen de Heltec-build
 filter loop on
 ```
 

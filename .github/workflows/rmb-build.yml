@@ -1,8 +1,9 @@
-name: rmb build (Heltec V4 Observer)
+name: rmb build (Heltec V4 Observer, SenseCAP Solar repeater)
 
-# Fork workflow for meshdevelop/meshcore-repeater-geofence. Builds only the Heltec V4
-# repeater observer, tagged -rmb and with pull-OTA left out, so `ota update` can't
-# replace it with an official DMC build. A release rmb-v<version> (e.g. rmb-v1.19.0.1)
+# Fork workflow for meshdevelop/meshcore-repeater-geofence. Builds the Heltec V4
+# repeater observer (geofence + loop check) and the SenseCAP Solar repeater (nRF52:
+# loop check, no geofence), tagged -rmb and with pull-OTA left out, so `ota update`
+# can't replace them with an official DMC build. A release rmb-v<version> (e.g. rmb-v1.19.0.1)
 # with the firmware files is published for a pushed tag rmb-v<version>, or by
 # "Run workflow" with `release` filled in: then Actions creates the tag itself, on
 # the commit the run builds.
@@ -22,7 +23,6 @@ permissions:
   contents: read
 
 env:
-  BUILD_ENV: heltec_v4_repeater_observer_mqtt
   # DMC release this branch is based on; used when the run is not for a tag.
   BASE_VERSION: v1.19.0
 
@@ -44,6 +44,12 @@ jobs:
   build:
     needs: test
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [heltec_v4_repeater_observer_mqtt, SenseCap_Solar_repeater]
+    env:
+      BUILD_ENV: ${{ matrix.env }}
     steps:
       - uses: actions/checkout@v7
 
@@ -80,6 +86,8 @@ jobs:
           name: firmware-${{ env.BUILD_ENV }}
           path: |
             out/*.bin
+            out/*.uf2
+            out/*.zip
           if-no-files-found: error
 
   release:
@@ -91,7 +99,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: firmware-${{ env.BUILD_ENV }}
+          pattern: firmware-*
+          merge-multiple: true
           path: out
 
       - name: Publish release
@@ -104,8 +113,14 @@ jobs:
           else
             tag="rmb-${RELEASE_INPUT}"   # created here, on the commit this run built
           fi
-          gh release create "${tag}" out/*.bin \
+          gh release create "${tag}" out/* \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
-            --title "${tag} (Heltec V4 Observer, unofficial)" \
-            --notes "Unofficial build from ${GITHUB_SHA}. Flash *-merged.bin at 0x0 by cable for a first install, or upload the plain .bin with \`start ota\`. Pull-OTA (\`ota update\`) is disabled in this build."
+            --title "${tag} (Heltec V4 Observer, SenseCAP Solar repeater; unofficial)" \
+            --notes-file - <<NOTES
+          Unofficial build from ${GITHUB_SHA}.
+
+          **Heltec V4 MQTT observer** (heltec_v4_repeater_observer_mqtt-*): geofence and loop check. Upload the plain .bin with \`start ota\`, or flash *-merged.bin at 0x0 by cable for a first install. Pull-OTA (\`ota update\`) is disabled in this build.
+
+          **SenseCAP Solar repeater** (SenseCap_Solar_repeater-*, nRF52): loop check, no geofence (not enough memory for the location list). Install the .uf2 over USB or the .zip by Bluetooth DFU, as with DMC's SenseCAP firmware. Not yet tested on hardware.
+          NOTES

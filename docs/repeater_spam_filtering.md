@@ -100,7 +100,7 @@ filter geo off                  # switch it off; the circle is kept
 
 **Statistics.** `filter stats geo`, for example `Geo stats: active, checked 78, judged 78, would drop 59, list 6071, …`: group texts considered, those whose path could be placed, and those that started inside the circle.
 
-**Availability.** ESP32 builds only; nRF52, STM32 and RP2040 boards lack the memory for the list. The list is only downloaded by observer builds with Wi-Fi.
+**Availability.** ESP32 builds only; nRF52, STM32 and RP2040 boards lack the memory for the list. The list is only downloaded by observer builds with Wi-Fi. The SenseCAP Solar build of this fork therefore has the loop check but not the geofence.
 
 ### Repeated hops: dropping packets that went round a loop
 
@@ -127,7 +127,14 @@ A Heltec V4 observer near Groningen, first overnight on a desk and then in a she
 
 ### Getting the firmware
 
-Releases are on the [releases page](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), currently for the Heltec V4 MQTT observer. Starting from DMC's observer firmware, update over Wi-Fi with `start ota` and upload the plain `.bin` (not `-merged.bin`, which is for a cable flash). Going back to DMC works the same way, and all settings are kept.
+Releases are on the [releases page](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), for two boards:
+
+| Board | Files | Fork additions | Installing |
+| --- | --- | --- | --- |
+| Heltec V4 MQTT observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence and loop check | From DMC's observer firmware, update over Wi-Fi with `start ota` and upload the plain `.bin` (not `-merged.bin`, which is for a cable flash). |
+| SenseCAP Solar repeater (nRF52) | `SenseCap_Solar_repeater-…` | Loop check only | The `.uf2` over USB, or the `.zip` by Bluetooth DFU, as with DMC's SenseCAP firmware. Not yet tested on hardware: please report how it goes. |
+
+Going back to DMC's firmware works the same way, and all settings are kept.
 
 A suggested start, in dry run until the counts look right:
 
@@ -138,7 +145,7 @@ filter hash 2
 filter hops 2 16
 filter hops 3 16
 filter hops 8 16
-filter geo <lat> <lon> <km>
+filter geo <lat> <lon> <km>     # Heltec build only
 filter loop on
 ```
 
