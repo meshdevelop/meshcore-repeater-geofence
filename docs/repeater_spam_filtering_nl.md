@@ -7,7 +7,7 @@ Een repeater stuurt elke flood die hij hoort door, dus één ontsporende node of
 1. **Het pakketfilter van Dutch-MeshCore (DMC).** Onderdeel van de repeaterfirmware van DMC, bovenop de MeshCore-firmware waarop die is gebaseerd.
 2. **De toevoegingen in deze fork** (`meshdevelop/meshcore-repeater-geofence`): een geofence die spam herkent aan de plek waar die het mesh binnenkomt, en een controle op pakketten die een rondje hebben gelopen.
 
-**Waarom deze fork bestaat.** Om aan de spam uit de omgeving van Amsterdam te ontkomen, stoppen sommige repeaterbeheerders met het doorsturen van floods voor de hele regio `nl` en houden ze alleen hun eigen regionale scopes over. Dat houdt de spam tegen, maar ook elk landelijk bericht uit de rest van het land, hoe ver van Amsterdam het ook is verstuurd. De geofence in deze fork is bedoeld als vriendelijker alternatief: hij houdt alleen tegen wat het mesh binnenkomt in de buurt van de bron van de spam, en stuurt al het andere gewoon door, `nl` inbegrepen.
+**Waarom deze fork bestaat.** Om aan de spam uit de omgeving van Amsterdam te ontkomen, stoppen sommige repeaterbeheerders met het doorsturen van floods voor de hele regio `nl` en houden ze alleen hun eigen regionale scopes over. Dat houdt de spam tegen, maar ook elke landelijke flood uit de rest van het land, hoe ver van Amsterdam die ook is verstuurd: groepsberichten, maar ook DM's, hun ontvangstbevestigingen en padberichten. De geofence in deze fork is bedoeld als vriendelijker alternatief: hij houdt alleen tegen wat het mesh binnenkomt in de buurt van de bron van de spam, en stuurt al het andere gewoon door, `nl` inbegrepen.
 
 Alles hier gaat alleen over wat **deze** repeater doorstuurt. Het verandert niets aan wat andere repeaters doen, en pakketten die hier worden tegengehouden kunnen mensen via andere routes nog steeds bereiken.
 
@@ -56,9 +56,16 @@ De volledige commandoreferentie staat in [packet_filter_reference.md](packet_fil
 
 ### Een alternatief voor het blokkeren van de regio `nl`
 
-De regio `nl` niet meer doorsturen is een grof middel. Een repeater die alleen zijn eigen regionale scopes doorstuurt (bijvoorbeeld `nl-gr` of `nl-noord`), geeft niets meer door wat voor `nl` is bedoeld, van wie dan ook: een bericht uit Zwolle of Maastricht wordt precies zo behandeld als de spam uit Amsterdam. Berichten van ver weg bereiken dat deel van het mesh dan niet meer via deze repeater, en antwoorden aan mensen elders in het land ook niet.
+De regio `nl` niet meer doorsturen is een grof middel. De regiocontrole kijkt niet naar kanalen of soorten berichten: een repeater die alleen zijn eigen regionale scopes doorstuurt (bijvoorbeeld `nl-gr` of `nl-noord`), houdt **elke** flood met de scope `nl` tegen, wat het ook is en van wie het ook komt. In de praktijk betekent dat:
 
-De geofence draait dat om. Hij kijkt waar elk bericht het mesh binnenkwam en houdt alleen groepsberichten tegen waarvan het pad begint in een kleine cirkel rond de bron van de spam. Al het andere blijft stromen, ook al het `nl`-verkeer uit de rest van het land. De schade blijft beperkt tot het gebied binnen de cirkel, en hoe groot dat is, bepaal je zelf.
+- **Groepsberichten** uit het hele land: een bericht uit Zwolle of Maastricht wordt precies zo behandeld als de spam uit Amsterdam.
+- **Directe berichten (DM's).** Een DM gaat als flood de lucht in zodra de afzender nog geen route heeft: de eerste DM aan iemand, of nadat een route is weggevallen. Een DM met de scope `nl` komt dus ook niet via deze repeater door.
+- **Alles wat DM's laat werken.** Ontvangstbevestigingen, padberichten en verzoeken aan repeaters (inloggen, status) zijn ook floods als er geen route bekend is. Worden die tegengehouden, dan lijkt een DM die wel aankwam voor de afzender verloren, vindt het gesprek nooit een directe route, en blijft de app opnieuw als flood versturen: meer zendtijd in plaats van minder.
+- **Je eigen antwoorden** aan mensen elders in het land, met de scope `nl`, op dezelfde manier in de andere richting.
+
+Bovendien helpt het alleen zolang de spammer de scope `nl` gebruikt.
+
+De geofence draait dat om. Hij kijkt waar elk bericht het mesh binnenkwam en houdt alleen **groepsberichten** tegen waarvan het pad begint in een kleine cirkel rond de bron van de spam. DM's, ontvangstbevestigingen, padberichten, adverts en verzoeken blijven altijd ongemoeid, en al het `nl`-verkeer uit de rest van het land blijft stromen. De schade blijft beperkt tot groepsberichten uit het gebied binnen de cirkel, en hoe groot dat is, bepaal je zelf.
 
 Heb je de regio `nl` uitgezet vanwege de spam, dan is dit de voorgestelde route: zet `nl` terug (`region put nl`, `region save`), zet de geofence in proefdraaimodus aan, voeg de kanalen toe waar de spam ook op verschijnt (`filter geo channel add #nl`, of `*` voor elk kanaal), en controleer met `filter stats geo` dat hij de spam vangt voordat je hem op scherp zet.
 

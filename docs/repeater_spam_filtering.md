@@ -7,7 +7,7 @@ A repeater relays every flood it hears, so one misbehaving node or spammer can f
 1. **The packet filter of Dutch-MeshCore (DMC).** Part of DMC's repeater firmware, on top of the MeshCore firmware it is based on.
 2. **The additions in this fork** (`meshdevelop/meshcore-repeater-geofence`): a geofence that recognises spam by where it enters the mesh, and a check for packets that went round a loop.
 
-**Why this fork exists.** To escape the spam from the Amsterdam area, some repeater owners stop relaying floods scoped to the whole `nl` region and keep only their own regional scopes. That stops the spam, but also every nationally scoped message from the rest of the country, however far from Amsterdam it was sent. The geofence in this fork is meant as a friendlier alternative: it drops only what enters the mesh near the source of the spam, and keeps relaying everything else, `nl` included.
+**Why this fork exists.** To escape the spam from the Amsterdam area, some repeater owners stop relaying floods scoped to the whole `nl` region and keep only their own regional scopes. That stops the spam, but also every nationally scoped flood from the rest of the country, however far from Amsterdam it was sent: group texts, but also DMs, their delivery confirmations and path returns. The geofence in this fork is meant as a friendlier alternative: it drops only what enters the mesh near the source of the spam, and keeps relaying everything else, `nl` included.
 
 Everything here only affects what **this** repeater relays. It never changes what other repeaters do, and packets dropped here can still reach people through other routes.
 
@@ -56,9 +56,16 @@ Type numbers are listed by `filter types`: `00` request, `01` response, `02` DM,
 
 ### An alternative to dropping the `nl` region
 
-Dropping the `nl` region is a blunt tool. A repeater that only relays its own regional scopes (say `nl-gr` or `nl-noord`) no longer passes on anything scoped to `nl`, from anyone: a message from Zwolle or Maastricht is treated exactly like the spam from Amsterdam. Messages from far away stop reaching that part of the mesh through this repeater, and so do replies to people elsewhere in the country.
+Dropping the `nl` region is a blunt tool. The region check is not about channels or message types: a repeater that only relays its own regional scopes (say `nl-gr` or `nl-noord`) drops **every** flood that carries the `nl` scope, whatever it is and whoever sent it. In practice that means:
 
-The geofence turns that around. It looks at where each message entered the mesh and only drops group texts whose path starts inside a small circle around the source of the spam. Everything else keeps flowing, including all `nl`-scoped traffic from the rest of the country. The cost is limited to the area inside the circle, and you choose how large that is.
+- **Group texts** from anywhere in the country: a message from Zwolle or Maastricht is treated exactly like the spam from Amsterdam.
+- **Direct messages.** A DM goes out as a flood whenever the sender has no route yet: the first DM to someone, or after a route broke. A DM scoped to `nl` doesn't get through this repeater either.
+- **Everything that makes DMs work.** Delivery confirmations, path returns and requests to repeaters (logins, status) are floods too when no route is known. When those are dropped, a DM that did arrive looks lost to the sender, the conversation never finds a direct route, and the app keeps resending as a flood: more airtime, not less.
+- **Your own replies** to people elsewhere in the country, scoped to `nl`, the same way in the other direction.
+
+It also only helps as long as the spammer uses the `nl` scope.
+
+The geofence turns that around. It looks at where each message entered the mesh and only drops **group texts** whose path starts inside a small circle around the source of the spam. DMs, delivery confirmations, path returns, adverts and requests are never touched, and all `nl`-scoped traffic from the rest of the country keeps flowing. The cost is limited to group texts from the area inside the circle, and you choose how large that is.
 
 If you dropped the `nl` region because of the spam, the suggested path is: put `nl` back (`region put nl`, `region save`), switch the geofence on in dry run, add the channels the spam also uses (`filter geo channel add #nl`, or `*` for every channel), and check with `filter stats geo` that it catches the spam before you enforce it.
 
