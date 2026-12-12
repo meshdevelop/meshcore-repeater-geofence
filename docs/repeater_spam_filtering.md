@@ -7,6 +7,8 @@ A repeater relays every flood it hears, so one misbehaving node or spammer can f
 1. **The packet filter of Dutch-MeshCore (DMC).** Part of DMC's repeater firmware, on top of the MeshCore firmware it is based on.
 2. **The additions in this fork** (`meshdevelop/meshcore-repeater-geofence`): a geofence that recognises spam by where it enters the mesh, and a check for packets that went round a loop.
 
+**Why this fork exists.** To escape the spam from the Amsterdam area, some repeater owners stop relaying floods scoped to the whole `nl` region and keep only their own regional scopes. That stops the spam, but also every nationally scoped message from the rest of the country, however far from Amsterdam it was sent. The geofence in this fork is meant as a friendlier alternative: it drops only what enters the mesh near the source of the spam, and keeps relaying everything else, `nl` included.
+
 Everything here only affects what **this** repeater relays. It never changes what other repeaters do, and packets dropped here can still reach people through other routes.
 
 The full command reference is in [packet_filter_reference.md](packet_filter_reference.md); the command contract is in [cli_commands.md](cli_commands.md).
@@ -51,6 +53,14 @@ Type numbers are listed by `filter types`: `00` request, `01` response, `02` DM,
 ---
 
 ## Part 2: additions in this fork
+
+### An alternative to dropping the `nl` region
+
+Dropping the `nl` region is a blunt tool. A repeater that only relays its own regional scopes (say `nl-gr` or `nl-noord`) no longer passes on anything scoped to `nl`, from anyone: a message from Zwolle or Maastricht is treated exactly like the spam from Amsterdam. Messages from far away stop reaching that part of the mesh through this repeater, and so do replies to people elsewhere in the country.
+
+The geofence turns that around. It looks at where each message entered the mesh and only drops group texts whose path starts inside a small circle around the source of the spam. Everything else keeps flowing, including all `nl`-scoped traffic from the rest of the country. The cost is limited to the area inside the circle, and you choose how large that is.
+
+If you dropped the `nl` region because of the spam, the suggested path is: put `nl` back (`region put nl`, `region save`), switch the geofence on in dry run, add the channels the spam also uses (`filter geo channel add #nl`, or `*` for every channel), and check with `filter stats geo` that it catches the spam before you enforce it.
 
 Both rules hook into DMC's filter: they follow `filter on/off` and `filter dryrun`, their drops count towards the saved airtime, and they report their own statistics. Their settings live in their own files (`/geofence_prefs`, `/loop_prefs`), so they survive a firmware update in either direction, including a visit to DMC's firmware, and `filter reset` leaves them alone. On DMC firmware the commands answer `Filter: command error`.
 
