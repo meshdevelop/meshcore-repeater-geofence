@@ -76,7 +76,9 @@ jobs:
         env:
           FORK_TAG: -rmb
           DISABLE_PULL_OTA: "1"
-          DISABLE_DEBUG: "1"
+          # ESP32 only: its -UCFG_DEBUG breaks the nRF52 framework (rtos.cpp needs CFG_DEBUG);
+          # the SenseCAP variant has its debug flags commented out anyway.
+          DISABLE_DEBUG: ${{ matrix.env == 'heltec_v4_repeater_observer_mqtt' && '1' || '' }}
         run: |
           bash build.sh build-firmware "$BUILD_ENV"
           ls -l out/
