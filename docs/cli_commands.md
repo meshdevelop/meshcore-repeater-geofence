@@ -510,7 +510,7 @@ filter stats hops
 
 ---
 
-### Geofence (meshdevelop fork, ESP32 builds only)
+### Geofence (meshdevelop fork)
 **Usage:**
 - `filter geo` — status: on/off, circle, list, drops, channels
 - `filter geo <lat> <lon> <km>` — set the circle and switch the rule on
@@ -521,6 +521,11 @@ filter stats hops
 - `filter geo url [<url>|default]` — where the list is downloaded from
 - `filter geo channel [list]`
 - `filter geo channel add|remove <Public|#name|*>`
+- `filter geo prefix` — the prefix list: entries, limit, CRC
+- `filter geo prefix add <hex>[:2|:3] ...` — add (or change the flag of) prefixes
+- `filter geo prefix remove <hex> ...`
+- `filter geo prefix clear`
+- `filter geo prefix list [page]` — 12 per page
 - `filter geo help`
 
 **Parameters:**
@@ -528,8 +533,22 @@ filter stats hops
 - `km`: the radius, `0.1`–`500`.
 - `*`: every group text, whatever its channel (private ones included); the named channels are kept but make no difference while `*` is listed.
 - `url`: an `https://` base URL holding `version.txt` and `repeaters.bin`; default `https://meshdevelop.github.io/meshcore-repeater-locations`.
+- `hex`: a repeater's 3-byte prefix, 6 hex digits. `:2` marks a prefix that a repeater outside the circle shares on its first 2 bytes, `:3` on all 3. Generate the lines with `scripts/geo_prefix_cmds.py`.
 
-**Note:** Drops a group text on a listed channel (default: Public, up to 4; `*` = every channel) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Observer builds download the list 90 s after boot and then daily while the geofence is on, and only when free memory allows a TLS connection; a failed download keeps the old list. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
+**Replies:**
+- `filter geo prefix` → `> Geo: prefix list 3 of 256, crc 16f40913`
+- `filter geo prefix add ...` → `> Geo: prefix list 3 of 256, added 3` (`, changed 1` when a flag changed)
+- `filter geo prefix remove ...` → `> Geo: prefix list 2 of 256, removed 1` (`, not listed 1` for prefixes that weren't)
+- `filter geo prefix clear` → `> Geo: prefix list cleared`
+- `filter geo prefix list` → `> Geo: prefixes 1-12 of 14: AA0101 AA0202:2 ...`, or `> Geo: prefix list empty`
+- a bad entry → `> Geo: error prefix is 6 hex digits, optional :2 or :3` (the whole line is refused)
+- more than 256 → `> Geo: error prefix list full (256)` (the whole line is refused)
+- a page out of range → `> Geo: error page range is 1-2`
+- on builds without the full list (nRF52, e.g. SenseCAP Solar): `filter geo <lat> <lon> <km>` → `> Geo: circle not supported on this build, use 'filter geo prefix add'`; `filter geo list|update|url` → `> Geo: list not supported on this build`; `filter geo on` with an empty prefix list → `> Geo: error 'filter geo prefix add' first`; status → `> Geo: on prefix list, list 132, dropped 4 of 6, ch Public`
+- on builds with the full list, but none loaded and prefixes set: status shows `list none (prefix list 3)`
+- any save that fails → `> Geo: error could not save settings` (`> Loop: error could not save settings` for `filter loop on|off`); the change is in use until the next reboot
+
+**Note:** Drops a group text on a listed channel (default: Public, up to 4; `*` = every channel) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Observer builds download the list 90 s after boot and then daily while the geofence is on, and only when free memory allows a TLS connection; a failed download keeps the old list. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Boards without the memory for the full list (nRF52, STM32, RP2040) judge with the prefix list instead (`/geofence_pfx`, up to 256 prefixes, filled by CLI); ESP32 builds use the prefix list when no full list is loaded. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
 
 
 ---

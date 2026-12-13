@@ -100,7 +100,17 @@ filter geo off                  # uitzetten; de cirkel blijft bewaard
 
 **Statistieken.** `filter stats geo`, bijvoorbeeld `Geo stats: active, checked 78, judged 78, would drop 59, list 6071, …`: bekeken groepsberichten, die waarvan het pad kon worden geplaatst, en die die binnen de cirkel begonnen.
 
-**Beschikbaarheid.** Alleen op ESP32-builds; nRF52-, STM32- en RP2040-boards hebben niet genoeg geheugen voor de lijst. De lijst wordt alleen gedownload door observer-builds met wifi. De SenseCAP Solar-build van deze fork heeft daarom wel de luscontrole, maar niet de geofence.
+**Beschikbaarheid.** De volledige locatielijst heeft het geheugen van een ESP32 nodig en wordt alleen gedownload door observer-builds met wifi. Andere boards, zoals de SenseCAP Solar (nRF52), gebruiken in plaats daarvan een **prefixlijst**: de 3-byte-prefixen van de repeaters binnen de cirkel (maximaal 256), eenmalig via de CLI ingevoerd met regels die `scripts/geo_prefix_cmds.py` uit de openbare lijst maakt:
+
+```
+python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
+filter geo prefix clear
+filter geo prefix add 0A12F3 0B7710:2 ...     # 12 per regel, alle regels die het script geeft
+filter geo prefix                             # vergelijk de CRC met die van het script
+filter geo on
+```
+
+Paden worden op dezelfde manier beoordeeld; in een test was de prefixlijst iets milder dan de volledige lijst. De lijst werkt zichzelf niet bij: draai het script af en toe opnieuw. Details in `docs/packet_filter_reference.md`, onder "The prefix list".
 
 ### Herhaalde hops: pakketten tegenhouden die een rondje hebben gelopen
 
@@ -132,7 +142,7 @@ Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-rep
 | Board | Bestanden | Toevoegingen van de fork | Installeren |
 | --- | --- | --- | --- |
 | Heltec V4 MQTT-observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence en luscontrole | Vanaf de observer-firmware van DMC bijwerken via wifi met `start ota` en de gewone `.bin` uploaden (niet de `-merged.bin`, die is voor flashen via de kabel). |
-| SenseCAP Solar-repeater (nRF52) | `SenseCap_Solar_repeater-…` | Alleen luscontrole | De `.uf2` via USB, of de `.zip` via Bluetooth DFU, zoals bij de SenseCAP-firmware van DMC. Nog niet getest op echte hardware: laat graag weten hoe het gaat. |
+| SenseCAP Solar-repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefixlijst) en luscontrole | De `.uf2` via USB, of de `.zip` via Bluetooth DFU, zoals bij de SenseCAP-firmware van DMC. Nog niet getest op echte hardware: laat graag weten hoe het gaat. |
 
 Terug naar de firmware van DMC gaat op dezelfde manier, en alle instellingen blijven bewaard.
 

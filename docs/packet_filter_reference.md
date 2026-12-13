@@ -1036,7 +1036,7 @@ on a shared channel.
 
 ## Geofence
 
-*Added in the meshdevelop fork (`meshdevelop/meshcore-repeater-geofence`); not part of DMC firmware. ESP32 builds only.*
+*Added in the meshdevelop fork (`meshdevelop/meshcore-repeater-geofence`); not part of DMC firmware. All boards: with the full location list on ESP32, with the [prefix list](#the-prefix-list-nrf52-and-boards-without-wi-fi) elsewhere.*
 
 Spam that keeps coming from one area can be recognised by where it enters the mesh. The sender name and text of a group text can be anything, but the path is added hop by hop by the repeaters that actually relay it, and its first hops are near the sender. The geofence drops a group text whose path starts inside a circle, on the channels it is set for, and leaves everything else alone.
 
@@ -1064,7 +1064,43 @@ filter geo list     # > Geo: list 6014, built 2026-12-06 12:41Z, checked 3h ago,
 
 **Statistics.** `filter stats geo` shows what the rule did since boot or `clear stats`, e.g. `> Geo stats: active, checked 340, judged 300, dropped 12, list 6014, checked 3h ago, unchanged` (`would drop` under dry run). The same counts go out in the MQTT `filter` message as `totals.geo` and a `geo` block (see [geo](#geo-meshdevelop-fork) below).
 
-**Settings** are stored in `/geofence_prefs`, a file of their own with a magic and a version, so they survive DMC adding fields to `/filter_prefs`.
+**Settings** are stored in `/geofence_prefs`, a file of their own with a magic and a version, so they survive DMC adding fields to `/filter_prefs`. A save that fails (a full file system) is reported as `> Geo: error could not save settings`; the change is then in use until the next reboot.
+
+### The prefix list (nRF52, and boards without Wi-Fi)
+
+The full list (~43 KB) needs PSRAM, and its download needs Wi-Fi. Boards without them, such as the nRF52-based SenseCAP Solar, judge with a **prefix list** instead: only the 3-byte prefixes of the repeaters *inside* the circle, up to 256, entered by CLI. The list itself is the circle, so `filter geo <lat> <lon> <km>` is refused on these builds, as are `filter geo list`, `update` and `url`.
+
+```
+python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15 > amsterdam.txt
+# 132 prefixes (9 mixed on 2-byte paths, 1 on 2- and 3-byte), 15.0 km around 52.37,4.9; expect: prefix list 132 of 256, crc 1a2b3c4d
+filter geo prefix clear
+filter geo prefix add 0A12F3 0B7710:2 ...      # 12 per line: fits a LoRa CLI command
+filter geo prefix                              # > Geo: prefix list 132 of 256, crc 1a2b3c4d
+filter geo on                                  # > Geo: on
+filter geo                                     # > Geo: on prefix list, list 132, dropped 0 of 0, ch Public
+```
+
+`repeaters.csv` is published next to `repeaters.bin` by `meshdevelop/meshcore-repeater-locations`. Compare the CRC that the script expects with the one `filter geo prefix` reports to know the repeater holds the whole list. A line with a bad entry, or one that would take the list past 256, changes nothing. The list is written to `/geofence_pfx` (own magic, version and checksum) once per command.
+
+**Flags.** A prefix that a repeater outside the circle shares could be either repeater when it shows up in a path. `:2` marks a prefix whose first 2 bytes an outside repeater shares (ambiguous on 2-byte paths), `:3` one whose 3 bytes it shares (ambiguous on 2- and 3-byte paths). The script sets them.
+
+**How it judges.** The same rules as with the full list, with the prefix list standing in for it: a hop on the list votes inside; a hop not on the list votes outside (with the full list, a repeater that isn't on the map doesn't vote); a flagged hop is ambiguous, and as there are no coordinates to settle it, hop 1 votes inside and later hops don't vote. A 3-byte hop 1 that is on the list and not flagged `:3` decides alone, and so does one that isn't on the list (keep). In a synthetic test mesh of 8000 paths, the prefix list kept 21 that the full list dropped, and dropped 1 that it kept (an ambiguous hop 1 that the full list resolved to outside).
+
+**On ESP32.** The prefix list works there too, as a fallback: when the full list is loaded and a circle set, that is used; otherwise the prefix list is (status: `list none (prefix list 132)`).
+
+| Command | Reply |
+| --- | --- |
+| `filter geo prefix` | `> Geo: prefix list 132 of 256, crc 1a2b3c4d` |
+| `filter geo prefix add AA0101 AA0202:2` | `> Geo: prefix list 134 of 256, added 2` (`, changed 1` for a changed flag) |
+| `filter geo prefix remove AA0101 CC0000` | `> Geo: prefix list 133 of 256, removed 1, not listed 1` |
+| `filter geo prefix clear` | `> Geo: prefix list cleared` |
+| `filter geo prefix list 2` | `> Geo: prefixes 13-24 of 133: ...` / `> Geo: prefix list empty` |
+| a bad entry | `> Geo: error prefix is 6 hex digits, optional :2 or :3` |
+| past 256 | `> Geo: error prefix list full (256)` |
+| a page out of range | `> Geo: error page range is 1-12` |
+| `filter geo <lat> <lon> <km>` without the full list | `> Geo: circle not supported on this build, use 'filter geo prefix add'` |
+| `filter geo list`, `update`, `url` without the full list | `> Geo: list not supported on this build` |
+| `filter geo on` with no prefixes (without the full list) | `> Geo: error 'filter geo prefix add' first` |
 
 ## Repeated hops
 
@@ -1086,7 +1122,7 @@ filter stats loop               # > Loop stats: on, dropped 12, top 05:9 04:3
 
 **Statistics.** `filter stats loop` gives the total and the three payload types with most drops (two-digit type numbers, as in `filter types`); `would drop` under dry run. The `filter` summary line is unchanged. The counts go out in the MQTT `filter` message as `totals.loop` and a `loop` block (see [loop](#loop-meshdevelop-fork) below).
 
-**Settings** are stored in `/loop_prefs`, a file of their own with a magic and a version, like the geofence's. `filter reset` leaves it.
+**Settings** are stored in `/loop_prefs`, a file of their own with a magic and a version, like the geofence's. `filter reset` leaves it. A save that fails is reported as `> Loop: error could not save settings`.
 
 ## Limits
 
