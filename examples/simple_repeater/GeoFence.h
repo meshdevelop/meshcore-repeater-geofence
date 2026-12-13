@@ -24,7 +24,8 @@
 //   after) with a single candidate, if within NEIGHBOUR_RANGE_KM of it and at
 //   least NEIGHBOUR_MARGIN times nearer than the next one. Failing that, hop 1
 //   votes inside (it is the repeater next to the sender); later hops don't vote.
-// - No candidates (or more than MAX_CANDIDATES): the hop doesn't vote.
+// - No candidates (or more than MAX_CANDIDATES): the hop doesn't vote. (The
+//   prefix list, GeoFencePrefix.h, answers "outside" instead: see there.)
 // - A hash that occurs more than once in the path is a forged prefix (a repeater
 //   forwards a packet only once): it counts at its first occurrence only, and
 //   only with its inside candidates, so it can point into the circle but never
@@ -53,7 +54,7 @@ static const int VOTE_HOPS = 3;
 static const double NEIGHBOUR_RANGE_KM = 80.0;
 static const double NEIGHBOUR_MARGIN = 2.0;
 static const int MAX_CANDIDATES = 8;  // per hop; more and the hop doesn't vote
-static const int MAX_HOPS = 64;       // MAX_PATH_SIZE bytes, so never reached with 2+ byte hashes
+static const int MAX_HOPS = 32;       // MAX_PATH_SIZE (64) / 2: a judged path has 2+ byte hashes
 static const double EARTH_RADIUS_KM = 6371.0;
 static const double DEG_TO_RAD_FACTOR = 3.14159265358979323846 / 180.0;  // M_PI is missing on mingw
 
@@ -199,18 +200,56 @@ struct Result {
   bool vote_inside[VOTE_HOPS] = {};
 };
 
+// What classifyWith() needs from a list (meshdevelop fork: the full location
+// list below, or the prefix list in GeoFencePrefix.h):
+//   bool ready() const                    something to judge with
+//   int candidates(hash, len, out, max)   the candidates for one hop hash; -1
+//                                         for more than `max` (the hop doesn't vote)
+//   bool inside(Candidate) const          whether a candidate is inside the circle
+//   bool located() const                  whether distance() is available
+//   double distance(Candidate, Candidate) km between two candidates
+typedef uint16_t Candidate;
+
+// The full list with coordinates, and the circle.
+class FullListLookup {
+  const LocationList& _list;
+  Circle _circle;
+
+ public:
+  FullListLookup(const LocationList& list, const Circle& circle) : _list(list), _circle(circle) {}
+  bool ready() const { return _list.count() > 0 && _list.count() <= 0xFFFFu && _circle.radius_km > 0; }
+  int candidates(const uint8_t* hash, uint8_t len, Candidate* out, int max) const {
+    uint32_t first, end;
+    _list.range(hash, len, &first, &end);
+    if (end - first > (uint32_t)max) return -1;
+    int n = 0;
+    for (uint32_t i = first; i < end; i++) out[n++] = (Candidate)i;
+    return n;
+  }
+  bool inside(Candidate c) const {
+    return distanceKm(_circle.lat, _circle.lon, _list.lat(c), _list.lon(c)) <= _circle.radius_km;
+  }
+  bool located() const { return true; }
+  double distance(Candidate a, Candidate b) const {
+    return distanceKm(_list.lat(a), _list.lon(a), _list.lat(b), _list.lon(b));
+  }
+};
+
 namespace detail {
 
 struct Hop {
   uint8_t n;  // candidates kept
-  uint32_t idx[MAX_CANDIDATES];
+  Candidate idx[MAX_CANDIDATES];
 };
 
 // Candidates of the single-candidate hop nearest to `index` (both sides at each
 // step), then the candidate of `hop` nearest to one of them, as RemoteTerm's
-// _resolve_by_neighbours. Returns -1 when unresolved.
-inline int resolveByNeighbours(int index, const Hop& hop, const Hop* hops, int hop_count, const LocationList& list) {
-  uint32_t refs[2];
+// _resolve_by_neighbours. Returns -1 when unresolved, and always without
+// coordinates (the prefix list).
+template <typename Lookup>
+int resolveByNeighbours(int index, const Hop& hop, const Hop* hops, int hop_count, const Lookup& lk) {
+  if (!lk.located()) return -1;
+  Candidate refs[2];
   int nrefs = 0;
   for (int step = 1; step < hop_count && nrefs == 0; step++) {
     int js[2] = {index - step, index + step};
@@ -225,7 +264,7 @@ inline int resolveByNeighbours(int index, const Hop& hop, const Hop* hops, int h
   for (int c = 0; c < hop.n; c++) {
     double d = INFINITY;
     for (int r = 0; r < nrefs; r++) {
-      double dr = distanceKm(list.lat(hop.idx[c]), list.lon(hop.idx[c]), list.lat(refs[r]), list.lon(refs[r]));
+      double dr = lk.distance(hop.idx[c], refs[r]);
       if (dr < d) d = dr;
     }
     if (d < best) {
@@ -243,16 +282,13 @@ inline int resolveByNeighbours(int index, const Hop& hop, const Hop* hops, int h
 }  // namespace detail
 
 // path: hop_count hashes of hash_size bytes each, hop 1 first.
-inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, const LocationList& list,
-                       const Circle& circle) {
+template <typename Lookup>
+Result classifyWith(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, const Lookup& lk) {
   Result res;
   if (path == nullptr || hop_count == 0 || hash_size < 2 || hash_size > PREFIX_LEN) return res;
-  if (list.count() == 0 || !(circle.radius_km > 0)) return res;
+  if (!lk.ready()) return res;
   if (hop_count > MAX_HOPS) hop_count = MAX_HOPS;
 
-  auto isInside = [&](uint32_t i) {
-    return distanceKm(circle.lat, circle.lon, list.lat(i), list.lon(i)) <= circle.radius_km;
-  };
   auto hash = [&](int h) { return path + (size_t)h * hash_size; };
   auto occurrences = [&](int h) {
     int n = 0;
@@ -264,22 +300,21 @@ inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count
   for (int h = 0; h < hop_count; h++) {
     detail::Hop& hop = hops[h];
     hop.n = 0;
-    uint32_t first, end;
-    list.range(hash(h), hash_size, &first, &end);
-    bool too_many = end - first > (uint32_t)MAX_CANDIDATES;
+    Candidate found[MAX_CANDIDATES];
+    int count = lk.candidates(hash(h), hash_size, found, MAX_CANDIDATES);
     bool repeated = occurrences(h) > 1;
     bool seen_before = false;
     for (int k = 0; k < h && repeated; k++) seen_before |= memcmp(hash(k), hash(h), hash_size) == 0;
-    if (too_many || seen_before) continue;
-    for (uint32_t i = first; i < end; i++) {
-      if (repeated && !isInside(i)) continue;  // a forged prefix only points inwards
-      hop.idx[hop.n++] = i;
+    if (count < 0 || seen_before) continue;
+    for (int i = 0; i < count; i++) {
+      if (repeated && !lk.inside(found[i])) continue;  // a forged prefix only points inwards
+      hop.idx[hop.n++] = found[i];
     }
   }
 
   // A unique 3-byte hop 1 with one candidate: the repeater that heard the sender.
   if (hash_size >= 3 && hops[0].n == 1 && occurrences(0) == 1) {
-    bool in = isInside(hops[0].idx[0]);
+    bool in = lk.inside(hops[0].idx[0]);
     res.judged = true;
     res.inside = in;
     res.decided_by_hop1 = true;
@@ -294,16 +329,16 @@ inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count
     const detail::Hop& hop = hops[h];
     if (hop.n == 0) continue;
     int in_count = 0;
-    for (int c = 0; c < hop.n; c++) in_count += isInside(hop.idx[c]);
+    for (int c = 0; c < hop.n; c++) in_count += lk.inside(hop.idx[c]);
     bool votes = false, in = false;
     if (in_count == hop.n || in_count == 0) {
       votes = true;
       in = in_count == hop.n;
     } else {
-      int chosen = detail::resolveByNeighbours(h, hop, hops, hop_count, list);
+      int chosen = detail::resolveByNeighbours(h, hop, hops, hop_count, lk);
       if (chosen >= 0) {
         votes = true;
-        in = isInside(hop.idx[chosen]);
+        in = lk.inside(hop.idx[chosen]);
       } else if (h == 0) {
         votes = true;  // hop 1 next to the sender: one candidate inside is enough
         in = true;
@@ -318,6 +353,12 @@ inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count
   res.judged = res.votes > 0;
   res.inside = res.inside_votes * 2 > res.votes;
   return res;
+}
+
+// The full list and a circle.
+inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, const LocationList& list,
+                       const Circle& circle) {
+  return classifyWith(path, hash_size, hop_count, FullListLookup(list, circle));
 }
 
 }  // namespace GeoFence

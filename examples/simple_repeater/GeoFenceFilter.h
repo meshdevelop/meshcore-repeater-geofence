@@ -9,13 +9,20 @@
 // struct, so fields of ours appended there would shift on the next sync. The
 // settings live in their own file with a magic and a version instead.
 //
-// Header-only so the native tests build it with Filter.cpp. Left out on nRF52,
-// STM32 and RP2040: the list needs memory those boards don't have to spare.
+// Header-only so the native tests build it with Filter.cpp. Built on every board,
+// with what a board can carry: the full location list (GeoFence.h, ~43 KB in
+// PSRAM) only where there is memory for it, the download only on observer builds
+// with Wi-Fi, and everywhere the prefix list (GeoFencePrefix.h), filled by CLI.
+// Where the full list is loaded it is used; otherwise the prefix list is.
 
-#if !defined(NRF52_PLATFORM) && !defined(STM32_PLATFORM) && !defined(RP2040_PLATFORM)
-  #define GEOFENCE_SUPPORTED 1
-#else
-  #define GEOFENCE_SUPPORTED 0
+#define GEOFENCE_SUPPORTED 1  // the rule itself: every board
+
+#ifndef GEOFENCE_FULL_LIST
+  #if !defined(NRF52_PLATFORM) && !defined(STM32_PLATFORM) && !defined(RP2040_PLATFORM)
+    #define GEOFENCE_FULL_LIST 1
+  #else
+    #define GEOFENCE_FULL_LIST 0  // not enough memory: prefix list only
+  #endif
 #endif
 
 #if GEOFENCE_SUPPORTED
@@ -30,6 +37,7 @@
 #include "ChannelKey.h"
 #include "GeoFence.h"
 #include "GeoFenceFetch.h"
+#include "GeoFencePrefix.h"
 
 #if defined(ESP32)
   #include <esp_heap_caps.h>
@@ -38,6 +46,8 @@
 #define GEOFENCE_PREFS_FILE "/geofence_prefs"
 #define GEOFENCE_LIST_FILE  "/geofence.bin"
 #define GEOFENCE_TMP_FILE   "/geofence.tmp"
+#define GEOFENCE_PREFIX_FILE "/geofence_pfx"
+#define GEOFENCE_PREFIX_PAGE 12  // entries per `filter geo prefix list` page
 
 #define GEOFENCE_CHANNEL_COUNT 4
 #define GEOFENCE_ALL_CHANNELS  "*"  // list entry: every group text, whatever its channel
@@ -49,7 +59,9 @@
 #include "GeoFenceHttps.h"  // ESP32 observer builds only; needs the defines above
 
 static const char GEOFENCE_HELP[] =
-    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|list|update|url [<url>|default]]";
+    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|prefix|list|update|url [<url>|default]]";
+static const char GEOFENCE_PREFIX_HELP[] = "> filter geo prefix [add <hex>[:2|:3] ...|remove <hex> ...|clear|list [page]]";
+static const char GEOFENCE_SAVE_ERROR[] = "> Geo: error could not save settings";
 
 struct GeoFencePrefs {
   bool enabled = false;
@@ -165,6 +177,9 @@ class GeoFenceFilter {
  private:
   GeoFencePrefs _prefs;
   Key _keys[GEOFENCE_CHANNEL_COUNT];
+
+  GeoFencePrefix::List _prefixes;        // the prefix list; the lookup where no full list is loaded
+  bool _full_list = GEOFENCE_FULL_LIST;  // whether this build can hold the full list
 
   GeoFence::LocationList _list;
   uint8_t* _list_buf = nullptr;
@@ -324,6 +339,17 @@ class GeoFenceFilter {
   }
 
   void formatList(char* reply, size_t size) const {
+    if (!_full_list) {  // the prefix list is the list on these builds
+      snprintf(reply + strlen(reply), size - strlen(reply), "list %u", (unsigned)_prefixes.count());
+      return;
+    }
+    formatFullList(reply, size);
+    if (_list_state != LIST_LOADED && _prefixes.count() > 0) {
+      snprintf(reply + strlen(reply), size - strlen(reply), " (prefix list %u)", (unsigned)_prefixes.count());
+    }
+  }
+
+  void formatFullList(char* reply, size_t size) const {
     switch (_list_state) {
       case LIST_LOADED:
         snprintf(reply + strlen(reply), size - strlen(reply), "list %lu",
@@ -353,10 +379,13 @@ class GeoFenceFilter {
 #endif
   }
 
+  // Replaces a file; true only when all of it was written.
   template <typename FS>
   static bool writeFile(FS* fs, const char* path, const uint8_t* data, size_t len) {
     fs->remove(path);
-#if defined(RP2040_PLATFORM)
+#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+    File file = fs->open(path, FILE_O_WRITE);
+#elif defined(RP2040_PLATFORM)
     File file = fs->open(path, "w");
 #else
     File file = fs->open(path, "w", true);
@@ -440,7 +469,13 @@ class GeoFenceFilter {
   const Counters& counters() const { return _cnt; }
   ListState listState() const { return _list_state; }
   const GeoFence::LocationList& list() const { return _list; }
-  bool active() const { return _prefs.enabled && _prefs.radius_km > 0 && _list_state == LIST_LOADED; }
+  const GeoFencePrefix::List& prefixes() const { return _prefixes; }
+  bool fullListSupported() const { return _full_list; }
+  // Tests: behave like a build with or without the full list.
+  void setFullListSupported(bool on) { _full_list = on; }
+  // The full list and a circle are there, so they are used; else the prefix list.
+  bool usingFullList() const { return _full_list && _prefs.radius_km > 0 && _list_state == LIST_LOADED; }
+  bool active() const { return _prefs.enabled && (usingFullList() || _prefixes.count() > 0); }
 
   // Settings and list from flash; missing files leave the defaults (off, no list).
   template <typename FS>
@@ -457,7 +492,28 @@ class GeoFenceFilter {
       }
     }
     deriveKeys();
-    loadList(fs);
+    if (_full_list) loadList(fs);
+    loadPrefixes(fs);
+  }
+
+  template <typename FS>
+  void loadPrefixes(FS* fs) {
+    _prefixes.clear();
+    if (fs == nullptr || !fs->exists(GEOFENCE_PREFIX_FILE)) return;
+    File file = openRead(fs, GEOFENCE_PREFIX_FILE);
+    if (!file) return;
+    static uint8_t buf[GeoFencePrefix::Codec::MAX_SIZE + 1];  // static: 1 KB off the stack
+    int got = file.read(buf, sizeof(buf));
+    file.close();
+    if (got > 0 && !GeoFencePrefix::Codec::decode(buf, (size_t)got, &_prefixes)) _prefixes.clear();
+  }
+
+  template <typename FS>
+  bool savePrefixes(FS* fs) const {
+    if (fs == nullptr) return false;
+    static uint8_t buf[GeoFencePrefix::Codec::MAX_SIZE];
+    size_t len = GeoFencePrefix::Codec::encode(_prefixes, buf);
+    return writeFile(fs, GEOFENCE_PREFIX_FILE, buf, len);
   }
 
   template <typename FS>
@@ -465,18 +521,7 @@ class GeoFenceFilter {
     if (fs == nullptr) return false;
     uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
     size_t len = GeoFencePrefsCodec::encode(_prefs, buf);
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-    fs->remove(GEOFENCE_PREFS_FILE);
-    File file = fs->open(GEOFENCE_PREFS_FILE, FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-    File file = fs->open(GEOFENCE_PREFS_FILE, "w");
-#else
-    File file = fs->open(GEOFENCE_PREFS_FILE, "w", true);
-#endif
-    if (!file) return false;
-    file.write(buf, len);
-    file.close();
-    return true;
+    return writeFile(fs, GEOFENCE_PREFS_FILE, buf, len);
   }
 
   // Reads a list file into a new buffer. On success *buf_out owns the bytes and
@@ -553,6 +598,7 @@ class GeoFenceFilter {
   template <typename FS>
   void loop(FS* fs, uint32_t now) {
     _now = now;
+    if (!_full_list) return;  // nothing to download on these builds
     if (!_fetcher_checked) {
       _fetcher = defaultFetcher(fs);
       _fetcher_checked = true;
@@ -596,8 +642,13 @@ class GeoFenceFilter {
     if (hops == 0 || hash_size < 2) return false;
     if (!onListedChannel(packet)) return false;
     _cnt.checked++;
-    GeoFence::Circle circle{_prefs.lat, _prefs.lon, _prefs.radius_km};
-    GeoFence::Result r = GeoFence::classify(packet->path, hash_size, hops, _list, circle);
+    GeoFence::Result r;
+    if (usingFullList()) {
+      GeoFence::Circle circle{_prefs.lat, _prefs.lon, _prefs.radius_km};
+      r = GeoFence::classify(packet->path, hash_size, hops, _list, circle);
+    } else {
+      r = GeoFence::classifyWith(packet->path, hash_size, hops, GeoFencePrefix::Lookup(_prefixes));
+    }
     if (r.judged) _cnt.judged++;
     if (!r.inside) return false;
     _cnt.inside++;
@@ -618,6 +669,144 @@ class GeoFenceFilter {
       bool cut = false;
       append(reply, size, fetch, &cut);  // whole, or marked as cut
     }
+  }
+
+  // `filter geo prefix ...`, with any number of spaces between the words.
+  static const char* skipWord(const char* s, const char* word) {
+    while (*s == ' ') s++;
+    size_t n = strlen(word);
+    if (strncmp(s, word, n) != 0 || (s[n] != ' ' && s[n] != '\0')) return nullptr;
+    return s + n;
+  }
+  static bool isPrefixCommand(const char* line) {
+    const char* s = skipWord(line, "filter");
+    if (s) s = skipWord(s, "geo");
+    if (s) s = skipWord(s, "prefix");
+    return s != nullptr;
+  }
+
+  // The prefix commands. Each line is checked whole before anything changes,
+  // and the file is written once.
+  template <typename FS>
+  void handlePrefixCommand(FS* fs, const char* line, char* reply, size_t size) {
+    const char* s = skipWord(skipWord(skipWord(line, "filter"), "geo"), "prefix");
+    char word[16];
+    s = nextWord(s, word, sizeof(word));
+    if (word[0] == '\0') {
+      snprintf(reply, size, "> Geo: prefix list %u of %d, crc %08lx", (unsigned)_prefixes.count(),
+               GeoFencePrefix::MAX_ENTRIES, (unsigned long)_prefixes.crc());
+      return;
+    }
+    bool add = strcmp(word, "add") == 0, remove = strcmp(word, "remove") == 0;
+    if (add || remove) {
+      GeoFencePrefix::Entry entries[24];  // a 160-byte line holds at most ~22
+      int n = 0;
+      char item[16];
+      for (s = nextWord(s, item, sizeof(item)); item[0] != '\0'; s = nextWord(s, item, sizeof(item))) {
+        GeoFencePrefix::Entry e;
+        if (n >= (int)(sizeof(entries) / sizeof(entries[0])) || !GeoFencePrefix::parseEntry(item, &e) ||
+            (remove && e.flags != 0)) {
+          snprintf(reply, size, "> Geo: error prefix is 6 hex digits, optional :2 or :3");
+          return;
+        }
+        entries[n++] = e;
+      }
+      if (n == 0) {
+        snprintf(reply, size, "%s", GEOFENCE_PREFIX_HELP);
+        return;
+      }
+      int added = 0, changed = 0, removed = 0, missing = 0;
+      if (add) {
+        int fresh = 0;  // new prefixes, counted once each, so a full list refuses the whole line
+        for (int i = 0; i < n; i++) {
+          bool dup = _prefixes.find(entries[i].prefix) >= 0;
+          for (int k = 0; k < i && !dup; k++) dup = memcmp(entries[k].prefix, entries[i].prefix, 3) == 0;
+          if (!dup) fresh++;
+        }
+        if (_prefixes.count() + fresh > GeoFencePrefix::MAX_ENTRIES) {
+          snprintf(reply, size, "> Geo: error prefix list full (%d)", GeoFencePrefix::MAX_ENTRIES);
+          return;
+        }
+        for (int i = 0; i < n; i++) {
+          int at = _prefixes.find(entries[i].prefix);
+          bool was_added = false;
+          if (at >= 0 && _prefixes.at((uint16_t)at).flags == entries[i].flags) continue;
+          _prefixes.add(entries[i], &was_added);
+          if (was_added) added++; else changed++;
+        }
+      } else {
+        for (int i = 0; i < n; i++) {
+          if (_prefixes.remove(entries[i].prefix)) removed++; else missing++;
+        }
+      }
+      if ((added || changed || removed) && !savePrefixes(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
+      int len = snprintf(reply, size, "> Geo: prefix list %u of %d, ", (unsigned)_prefixes.count(),
+                         GeoFencePrefix::MAX_ENTRIES);
+      if (add) {
+        len += snprintf(reply + len, size - len, "added %d", added);
+        if (changed) snprintf(reply + len, size - len, ", changed %d", changed);
+      } else {
+        len += snprintf(reply + len, size - len, "removed %d", removed);
+        if (missing) snprintf(reply + len, size - len, ", not listed %d", missing);
+      }
+      return;
+    }
+    char extra[16];
+    if (strcmp(word, "clear") == 0 && (nextWord(s, extra, sizeof(extra)), extra[0] == '\0')) {
+      _prefixes.clear();
+      snprintf(reply, size, "%s", savePrefixes(fs) ? "> Geo: prefix list cleared" : GEOFENCE_SAVE_ERROR);
+      return;
+    }
+    if (strcmp(word, "list") == 0) {
+      char page_word[16];
+      const char* rest = nextWord(s, page_word, sizeof(page_word));
+      nextWord(rest, extra, sizeof(extra));
+      unsigned pages = (_prefixes.count() + GEOFENCE_PREFIX_PAGE - 1) / GEOFENCE_PREFIX_PAGE;
+      unsigned page = 1;
+      if (page_word[0] != '\0') {
+        char* end = nullptr;
+        unsigned long v = strtoul(page_word, &end, 10);
+        page = (end != page_word && *end == '\0') ? (unsigned)v : 0;
+      }
+      if (_prefixes.count() == 0 && page_word[0] == '\0') {
+        snprintf(reply, size, "> Geo: prefix list empty");
+        return;
+      }
+      if (page < 1 || page > pages || extra[0] != '\0') {
+        snprintf(reply, size, "> Geo: error page range is 1-%u", pages > 0 ? pages : 1);
+        return;
+      }
+      unsigned first = (page - 1) * GEOFENCE_PREFIX_PAGE;
+      unsigned end = first + GEOFENCE_PREFIX_PAGE;
+      if (end > _prefixes.count()) end = _prefixes.count();
+      int len = snprintf(reply, size, "> Geo: prefixes %u-%u of %u:", first + 1, end, (unsigned)_prefixes.count());
+      for (unsigned i = first; i < end && len < (int)size; i++) {
+        char e[GeoFencePrefix::ENTRY_TEXT_SIZE];
+        GeoFencePrefix::formatEntry(_prefixes.at((uint16_t)i), e);
+        len += snprintf(reply + len, size - len, " %s", e);
+      }
+      return;
+    }
+    snprintf(reply, size, "%s", GEOFENCE_PREFIX_HELP);
+  }
+
+  // Copies the next space-separated word (cut to size) and returns what follows.
+  static const char* nextWord(const char* s, char* out, size_t size) {
+    out[0] = '\0';
+    if (s == nullptr) return s;
+    while (*s == ' ') s++;
+    size_t n = 0;
+    while (*s != '\0' && *s != ' ') {
+      if (n + 1 < size) out[n++] = *s;
+      else n = size;  // too long: mark it so it never parses
+      s++;
+    }
+    if (n >= size) n = size - 1, out[0] = '!';
+    out[n] = '\0';
+    return s;
   }
 
   // Short words for the MQTT `filter` message.
@@ -653,7 +842,9 @@ class GeoFenceFilter {
     reply[0] = '\0';
     if (n == 0) {
       snprintf(reply, size, "> Geo: %s ", _prefs.enabled ? "on" : "off");
-      if (_prefs.radius_km > 0) {
+      if (!_full_list) {
+        snprintf(reply + strlen(reply), size - strlen(reply), "prefix list, ");
+      } else if (_prefs.radius_km > 0) {
         snprintf(reply + strlen(reply), size - strlen(reply), "%.5f,%.5f %gkm, ", _prefs.lat, _prefs.lon,
                  _prefs.radius_km);
       } else {
@@ -669,17 +860,25 @@ class GeoFenceFilter {
     if (n == 1 && strcmp(sub, "help") == 0) {
       snprintf(reply, size, "%s", GEOFENCE_HELP);
     } else if (n == 1 && strcmp(sub, "on") == 0) {
-      if (_prefs.radius_km <= 0) {
+      if (!_full_list && _prefixes.count() == 0) {
+        snprintf(reply, size, "> Geo: error 'filter geo prefix add' first");
+        return;
+      }
+      if (_full_list && _prefs.radius_km <= 0 && _prefixes.count() == 0) {
         snprintf(reply, size, "> Geo: error set <lat> <lon> <km> first");
         return;
       }
       _prefs.enabled = true;
-      save(fs);
-      snprintf(reply, size, "> Geo: on");
+      snprintf(reply, size, save(fs) ? "> Geo: on" : GEOFENCE_SAVE_ERROR);
     } else if (n == 1 && strcmp(sub, "off") == 0) {
       _prefs.enabled = false;
-      save(fs);
-      snprintf(reply, size, "> Geo: off");
+      snprintf(reply, size, save(fs) ? "> Geo: off" : GEOFENCE_SAVE_ERROR);
+    } else if (strcmp(sub, "prefix") == 0) {
+      snprintf(reply, size, "%s", GEOFENCE_PREFIX_HELP);  // Filter.cpp routes the full line to handlePrefixCommand
+    } else if (!_full_list && (strcmp(sub, "list") == 0 || strcmp(sub, "update") == 0 || strcmp(sub, "url") == 0)) {
+      snprintf(reply, size, "> Geo: list not supported on this build");
+    } else if (!_full_list && n == 3 && strcmp(sub, "channel") != 0) {
+      snprintf(reply, size, "> Geo: circle not supported on this build, use 'filter geo prefix add'");
     } else if (n == 1 && strcmp(sub, "list") == 0) {
       snprintf(reply, size, "> Geo: ");
       formatList(reply, size);
@@ -709,7 +908,10 @@ class GeoFenceFilter {
         return;
       }
       snprintf(_prefs.url, sizeof(_prefs.url), "%s", url);
-      save(fs);
+      if (!save(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
       snprintf(reply, size, "> Geo: url %s", _prefs.url);
     } else if (strcmp(sub, "channel") == 0) {
       handleChannel(fs, args + 1, n - 1, reply, size);
@@ -724,7 +926,10 @@ class GeoFenceFilter {
       _prefs.lon = lon;
       _prefs.radius_km = km;
       _prefs.enabled = true;
-      save(fs);
+      if (!save(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
       snprintf(reply, size, "> Geo: on %.5f,%.5f %gkm", lat, lon, km);
     } else {
       snprintf(reply, size, "%s", GEOFENCE_HELP);
@@ -767,7 +972,10 @@ class GeoFenceFilter {
       }
       snprintf(_prefs.channels[free_slot], GEOFENCE_NAME_SIZE, "%s", name);
       deriveKey(name, &_keys[free_slot]);
-      save(fs);
+      if (!save(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
       snprintf(reply, size, "> Geo: channel %s added", name);
     } else {
       if (found < 0) {
@@ -775,7 +983,10 @@ class GeoFenceFilter {
         return;
       }
       _prefs.channels[found][0] = '\0';
-      save(fs);
+      if (!save(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
       snprintf(reply, size, "> Geo: channel %s removed", name);
     }
   }

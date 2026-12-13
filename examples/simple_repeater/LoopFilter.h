@@ -122,9 +122,9 @@ class LoopFilter {
     File file = fs->open(LOOP_PREFS_FILE, "w", true);
 #endif
     if (!file) return false;
-    file.write(buf, sizeof(buf));
+    size_t written = file.write(buf, sizeof(buf));
     file.close();
-    return true;
+    return written == sizeof(buf);
   }
 
   // `filter loop ...`; args are the words after "loop".
@@ -136,8 +136,8 @@ class LoopFilter {
       snprintf(reply, size, "%s", LOOP_HELP);
     } else if (n == 1 && (strcmp(args[0], "on") == 0 || strcmp(args[0], "off") == 0)) {
       _enabled = strcmp(args[0], "on") == 0;
-      save(fs);
-      snprintf(reply, size, "> Loop: %s", _enabled ? "on" : "off");
+      if (save(fs)) snprintf(reply, size, "> Loop: %s", _enabled ? "on" : "off");
+      else snprintf(reply, size, "> Loop: error could not save settings");
     } else {
       snprintf(reply, size, "> Loop: command error");
     }

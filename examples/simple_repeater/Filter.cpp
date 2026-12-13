@@ -280,6 +280,14 @@ bool Filter::hasPriority(const mesh::Packet* packet) {
 }
 
 void Filter::handleCommand(FILESYSTEM* fs, char* command, char* reply) {
+#if GEOFENCE_SUPPORTED
+  // meshdevelop fork: `filter geo prefix ...` takes many entries, more than the
+  // six words parseTextParts keeps, so it gets the raw line.
+  if (GeoFenceFilter::isPrefixCommand(command)) {
+    _geo.handlePrefixCommand(fs, command, reply, FILTER_REPLY_SIZE);
+    return;
+  }
+#endif
   const char* parts[6];
   int n = mesh::Utils::parseTextParts(command, parts, 6, ' ');
 
