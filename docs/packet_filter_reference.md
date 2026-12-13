@@ -1070,17 +1070,32 @@ filter geo list     # > Geo: list 6014, built 2026-12-06 12:41Z, checked 3h ago,
 
 The full list (~43 KB) needs PSRAM, and its download needs Wi-Fi. Boards without them, such as the nRF52-based SenseCAP Solar, judge with a **prefix list** instead: only the 3-byte prefixes of the repeaters *inside* the circle, up to 256, entered by CLI. The list itself is the circle, so `filter geo <lat> <lon> <km>` is refused on these builds, as are `filter geo list`, `update` and `url`.
 
+**Published lists.** The daily build of `meshdevelop/meshcore-repeater-locations` publishes the CLI lines for the circles in its `circles.json` (for now `amsterdam-15`: 52.37 4.90, 15 km) under `geo/<circle>/`, with the count and CRC of each on [the index page](https://meshdevelop.github.io/meshcore-repeater-locations/):
+
+| File | Use |
+| --- | --- |
+| `load.txt` | First load: `filter geo prefix clear`, then the `add` lines |
+| `from-<crc>.txt` | Update for a repeater whose `filter geo prefix` shows `<crc>`: `remove` lines, then `add` lines (new prefixes and changed flags); one per recent build |
+| `from-00000000.txt` | The same as `load.txt` without the `clear`, for an empty list |
+| `error.txt` | Only when more than 256 repeaters are inside the circle; then no command files are published |
+
+Each line holds up to 12 entries, so it fits a CLI command sent over LoRa, and every file ends with `filter geo prefix`, whose reply should show the CRC from the index page. Without a file for the repeater's CRC (too old, or edited by hand), use `load.txt`.
+
 ```
-python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15 > amsterdam.txt
-# 132 prefixes (9 mixed on 2-byte paths, 1 on 2- and 3-byte), 15.0 km around 52.37,4.9; expect: prefix list 132 of 256, crc 1a2b3c4d
+# the lines of geo/amsterdam-15/load.txt:
 filter geo prefix clear
-filter geo prefix add 0A12F3 0B7710:2 ...      # 12 per line: fits a LoRa CLI command
-filter geo prefix                              # > Geo: prefix list 132 of 256, crc 1a2b3c4d
+filter geo prefix add 011EA4 018CBD ...        # 12 per line
+filter geo prefix                              # > Geo: prefix list 132 of 256, crc 65a796cc
 filter geo on                                  # > Geo: on
 filter geo                                     # > Geo: on prefix list, list 132, dropped 0 of 0, ch Public
 ```
 
-`repeaters.csv` is published next to `repeaters.bin` by `meshdevelop/meshcore-repeater-locations`. Compare the CRC that the script expects with the one `filter geo prefix` reports to know the repeater holds the whole list. A line with a bad entry, or one that would take the list past 256, changes nothing. The list is written to `/geofence_pfx` (own magic, version and checksum) once per command.
+**Another circle.** `scripts/geo_prefix_cmds.py` makes the same lines from the published `repeaters.csv`, and prints the CRC to expect:
+
+```
+python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15 > mycircle.txt
+# 132 prefixes (...), 15.0 km around 52.37,4.9; expect: prefix list 132 of 256, crc 65a796cc
+``` A line with a bad entry, or one that would take the list past 256, changes nothing. The list is written to `/geofence_pfx` (own magic, version and checksum) once per command.
 
 **Flags.** A prefix that a repeater outside the circle shares could be either repeater when it shows up in a path. `:2` marks a prefix whose first 2 bytes an outside repeater shares (ambiguous on 2-byte paths), `:3` one whose 3 bytes it shares (ambiguous on 2- and 3-byte paths). The script sets them.
 

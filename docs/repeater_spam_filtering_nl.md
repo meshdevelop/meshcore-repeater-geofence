@@ -100,17 +100,21 @@ filter geo off                  # uitzetten; de cirkel blijft bewaard
 
 **Statistieken.** `filter stats geo`, bijvoorbeeld `Geo stats: active, checked 78, judged 78, would drop 59, list 6071, …`: bekeken groepsberichten, die waarvan het pad kon worden geplaatst, en die die binnen de cirkel begonnen.
 
-**Beschikbaarheid.** De volledige locatielijst heeft het geheugen van een ESP32 nodig en wordt alleen gedownload door observer-builds met wifi. Andere boards, zoals de SenseCAP Solar (nRF52), gebruiken in plaats daarvan een **prefixlijst**: de 3-byte-prefixen van de repeaters binnen de cirkel (maximaal 256), eenmalig via de CLI ingevoerd met regels die `scripts/geo_prefix_cmds.py` uit de openbare lijst maakt:
+**Beschikbaarheid.** De volledige locatielijst heeft het geheugen van een ESP32 nodig en wordt alleen gedownload door observer-builds met wifi. Andere boards, zoals de SenseCAP Solar (nRF52), gebruiken in plaats daarvan een **prefixlijst**: de 3-byte-prefixen van de repeaters binnen de cirkel (maximaal 256), via de CLI ingevoerd. Paden worden op dezelfde manier beoordeeld; in een test was de prefixlijst iets milder dan de volledige lijst.
+
+De CLI-regels voor de Amsterdamse cirkel (52.37 4.90, 15 km) worden dagelijks samen met de locatielijst gepubliceerd, op [de indexpagina](https://meshdevelop.github.io/meshcore-repeater-locations/):
+
+1. **De eerste keer:** stuur de regels van [`geo/amsterdam-15/load.txt`](https://meshdevelop.github.io/meshcore-repeater-locations/geo/amsterdam-15/load.txt) als CLI-commando's, en daarna `filter geo on`.
+2. **Controle:** de laatste regel, `filter geo prefix`, antwoordt met het aantal en de CRC; die horen overeen te komen met de indexpagina.
+3. **Bijwerken:** de lijst werkt zichzelf niet bij. Geef af en toe `filter geo prefix` en stuur de regels van `geo/amsterdam-15/from-<crc>.txt` voor de CRC die je ziet: alleen de wijzigingen. Staat er voor die CRC geen bestand op de indexpagina, gebruik dan opnieuw `load.txt`. Klopt de CRC al, dan hoeft er niets te gebeuren.
+
+Voor een andere cirkel maakt `scripts/geo_prefix_cmds.py` de regels uit de gepubliceerde `repeaters.csv`:
 
 ```
 python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
-filter geo prefix clear
-filter geo prefix add 0A12F3 0B7710:2 ...     # 12 per regel, alle regels die het script geeft
-filter geo prefix                             # vergelijk de CRC met die van het script
-filter geo on
 ```
 
-Paden worden op dezelfde manier beoordeeld; in een test was de prefixlijst iets milder dan de volledige lijst. De lijst werkt zichzelf niet bij: draai het script af en toe opnieuw. Details in `docs/packet_filter_reference.md`, onder "The prefix list".
+Details in `docs/packet_filter_reference.md`, onder "The prefix list".
 
 ### Herhaalde hops: pakketten tegenhouden die een rondje hebben gelopen
 
