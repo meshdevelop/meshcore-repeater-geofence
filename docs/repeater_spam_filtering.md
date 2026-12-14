@@ -143,10 +143,12 @@ A Heltec V4 observer near Groningen, first overnight on a desk and then in a she
 
 Releases are on the [releases page](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), for two boards:
 
+> **⚠️ Do not flash the SenseCAP Solar build (14 Dec 2026).** The first SenseCAP Solar flashed with it (v1.19.0.5 or v1.19.0.6) seemed dead afterwards. The cause is being investigated, and the SenseCAP files are being withdrawn from the releases. If you already downloaded one, don't use it. The Heltec V4 build is not affected.
+
 | Board | Files | Fork additions | Installing |
 | --- | --- | --- | --- |
 | Heltec V4 MQTT observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence and loop check | From DMC's observer firmware, update over Wi-Fi with `start ota` and upload the plain `.bin` (not `-merged.bin`, which is for a cable flash). |
-| SenseCAP Solar repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefix list) and loop check | The `.uf2` over USB, or the `.zip` by Bluetooth DFU, as with DMC's SenseCAP firmware. Not yet tested on hardware: please report how it goes. |
+| SenseCAP Solar repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefix list) and loop check | **Withdrawn: do not flash (see the warning above).** |
 
 Going back to DMC's firmware works the same way, and all settings are kept.
 
