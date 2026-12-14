@@ -2,11 +2,15 @@ name: rmb build (Heltec V4 Observer, SenseCAP Solar repeater)
 
 # Fork workflow for meshdevelop/meshcore-repeater-geofence. Builds the Heltec V4
 # repeater observer (geofence + loop check) and the SenseCAP Solar repeater (nRF52:
-# loop check, no geofence), tagged -rmb and with pull-OTA left out, so `ota update`
+# geofence prefix list + loop check), tagged -rmb and with pull-OTA left out, so `ota update`
 # can't replace them with an official DMC build. A release rmb-v<version> (e.g. rmb-v1.19.0.1)
 # with the firmware files is published for a pushed tag rmb-v<version>, or by
 # "Run workflow" with `release` filled in: then Actions creates the tag itself, on
 # the commit the run builds.
+#
+# The SenseCAP Solar build is compiled on every run but NOT released: the first
+# device flashed with it (v1.19.0.5/.6) seemed dead afterwards (14 Dec 2026).
+# Add it back to the release job once the cause is known and fixed.
 
 on:
   push:
@@ -101,7 +105,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: firmware-*
+          pattern: firmware-heltec_v4_repeater_observer_mqtt  # SenseCAP withdrawn, see the top
           merge-multiple: true
           path: out
 
@@ -118,11 +122,11 @@ jobs:
           gh release create "${tag}" out/* \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
-            --title "${tag} (Heltec V4 Observer, SenseCAP Solar repeater; unofficial)" \
+            --title "${tag} (Heltec V4 Observer; unofficial)" \
             --notes-file - <<NOTES
           Unofficial build from ${GITHUB_SHA}.
 
           **Heltec V4 MQTT observer** (heltec_v4_repeater_observer_mqtt-*): geofence and loop check. Upload the plain .bin with \`start ota\`, or flash *-merged.bin at 0x0 by cable for a first install. Pull-OTA (\`ota update\`) is disabled in this build.
 
-          **SenseCAP Solar repeater** (SenseCap_Solar_repeater-*, nRF52): loop check, no geofence (not enough memory for the location list). Install the .uf2 over USB or the .zip by Bluetooth DFU, as with DMC's SenseCAP firmware. Not yet tested on hardware.
+          **SenseCAP Solar repeater**: not included. The build is withdrawn while a failed first flash is investigated; do not flash the SenseCAP files from v1.19.0.5 or v1.19.0.6.
           NOTES
