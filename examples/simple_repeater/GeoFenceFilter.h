@@ -176,7 +176,8 @@ class GeoFenceFilter {
 
  private:
   GeoFencePrefs _prefs;
-  Key _keys[GEOFENCE_CHANNEL_COUNT];
+  Key _keys[GEOFENCE_CHANNEL_COUNT] = {};
+  bool _keys_derived = false;  // by load(), never in the constructor
 
   GeoFencePrefix::List _prefixes;        // the prefix list; the lookup where no full list is loaded
   bool _full_list = GEOFENCE_FULL_LIST;  // whether this build can hold the full list
@@ -210,6 +211,7 @@ class GeoFenceFilter {
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
       if (_prefs.channels[i][0] != '\0') deriveKey(_prefs.channels[i], &_keys[i]);
     }
+    _keys_derived = true;
   }
 
   // With * every group text counts and no key is needed: the path the verdict
@@ -447,7 +449,11 @@ class GeoFenceFilter {
   }
 
  public:
-  GeoFenceFilter() { deriveKeys(); }
+  // No crypto here: the filter is part of the repeater object, created before
+  // setup(), and on nRF52 SHA-256 runs on the CC310 hardware that board.begin()
+  // only switches on in setup() (hashing here hung the SenseCAP Solar at
+  // power-on). load() derives the keys.
+  GeoFenceFilter() {}
   ~GeoFenceFilter() { freeList(); }
   GeoFenceFilter(const GeoFenceFilter&) = delete;
   GeoFenceFilter& operator=(const GeoFenceFilter&) = delete;
@@ -470,6 +476,7 @@ class GeoFenceFilter {
   ListState listState() const { return _list_state; }
   const GeoFence::LocationList& list() const { return _list; }
   const GeoFencePrefix::List& prefixes() const { return _prefixes; }
+  bool keysDerived() const { return _keys_derived; }
   bool fullListSupported() const { return _full_list; }
   // Tests: behave like a build with or without the full list.
   void setFullListSupported(bool on) { _full_list = on; }

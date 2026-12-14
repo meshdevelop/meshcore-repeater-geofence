@@ -488,6 +488,23 @@ TEST_F(GeoFilterTest, OtherStatsTopicsUnchanged) {
   EXPECT_EQ(run("filter stats channel").find("Geo"), std::string::npos);  // still answered by DMC's code
 }
 
+// The filter is part of the repeater object, which is created before setup().
+// On nRF52 SHA-256 runs on the CC310 crypto hardware, which board.begin() only
+// switches on in setup(): hashing in a constructor hung the SenseCAP Solar at
+// power-on (v1.19.0.6). Keys are derived in load(), which runs after it.
+TEST(GeoFenceKeys, NotDerivedBeforeLoad) {
+  GeoFenceFilter geo;
+  EXPECT_FALSE(geo.keysDerived());
+  FsMock fs{true};
+  geo.load(&fs);
+  EXPECT_TRUE(geo.keysDerived());
+
+  ClientACL acl;
+  FixedClock clock;
+  Filter filter{acl, clock};
+  EXPECT_FALSE(filter.geo().keysDerived());
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
