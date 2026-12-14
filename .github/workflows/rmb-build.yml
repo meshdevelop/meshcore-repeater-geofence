@@ -8,7 +8,8 @@ name: rmb build (Heltec V4 Observer, SenseCAP Solar repeater)
 # "Run workflow" with `release` filled in: then Actions creates the tag itself, on
 # the commit the run builds.
 #
-# The SenseCAP Solar build is compiled on every run but NOT released: the first
+# The SenseCAP Solar build is compiled on every run but NOT released, and its files
+# are not uploaded as run artifacts either: the first
 # device flashed with it (v1.19.0.5/.6) seemed dead afterwards (14 Dec 2026).
 # Add it back to the release job once the cause is known and fixed.
 
@@ -87,7 +88,9 @@ jobs:
           bash build.sh build-firmware "$BUILD_ENV"
           ls -l out/
 
+      # SenseCAP withdrawn (see the top): compiled, but its files are not kept.
       - uses: actions/upload-artifact@v7
+        if: matrix.env != 'SenseCap_Solar_repeater'
         with:
           name: firmware-${{ env.BUILD_ENV }}
           path: |
