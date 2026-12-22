@@ -2119,7 +2119,7 @@ circle is not published.
 "geo": { "enabled": true, "active": true, "radius_km": 15, "channels": 1, "all_channels": true,
          "list": "loaded", "list_entries": 6014, "list_built": 1796169600,
          "fetch": "unchanged", "fetch_age_s": 10800,
-         "checked": 340, "judged": 300, "dropped": 12 }
+         "checked": 340, "judged": 300, "dropped": 12, "heading_out": 3 }
 ```
 
 | Field | Meaning |
@@ -2130,6 +2130,7 @@ circle is not published.
 | `geo.list` / `list_entries` / `list_built` | `none`, `loaded`, `bad` or `no_memory`; repeaters in the list; Unix time it was built (absent without a list). |
 | `geo.fetch` / `fetch_age_s` / `fetch_detail` | Last download: `unsupported` (no Wi-Fi build), `never`, `running`, `new`, `unchanged`, `failed` or `waiting`; seconds since; why it failed or waits. |
 | `geo.checked` / `judged` | Group texts on a watched channel (any channel with `*`) with a 2- or 3-byte path, and those of which at least one hop could be placed. |
+| `geo.heading_out` | Part of `geo.dropped`: routes that started inside and headed straight out of the circle, dropped although most of their voting hops were outside. |
 
 Counters reset with `clear stats` and on reboot, like the others.
 

@@ -2595,6 +2595,7 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
     v.geo_checked = g.counters().checked;
     v.geo_judged = g.counters().judged;
     v.geo_dropped = g.counters().inside;
+    v.geo_heading_out = g.counters().heading_out;
   }
 #endif
 
