@@ -89,6 +89,7 @@ filter geo off                  # switch it off; the circle is kept
 
 - Each hop's ID is looked up in the list. A hop whose possible matches are all inside the circle votes "inside", all outside votes "outside". An ambiguous hop is settled by a nearby hop with a single match where possible; if that fails, the first hop counts as "inside" and later hops don't vote.
 - The first three hops that can vote decide by majority. A tie, or no vote at all, keeps the message: when in doubt, it is relayed.
+- Exception: a route that starts inside and then moves steadily away from the centre, hop by hop, is dropped even if most of those hops are already outside. Unknown first hops would otherwise let spam slip out of a small circle. This needs coordinates, so it doesn't apply with the prefix list.
 - 1-byte paths are never judged: one byte matches repeaters all over the country.
 - A hash that occurs twice in one path counts once, and only towards "inside": a typical sign of a forged path.
 

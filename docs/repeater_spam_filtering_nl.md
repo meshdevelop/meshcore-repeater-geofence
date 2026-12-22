@@ -89,6 +89,7 @@ filter geo off                  # uitzetten; de cirkel blijft bewaard
 
 - De ID van elke hop wordt in de lijst opgezocht. Een hop waarvan alle mogelijke treffers binnen de cirkel liggen, stemt "binnen", allemaal buiten stemt "buiten". Een dubbelzinnige hop wordt zo mogelijk beslist met een nabije hop met één treffer; lukt dat niet, dan telt de eerste hop als "binnen" en stemmen latere hops niet mee.
 - De eerste drie hops die kunnen stemmen, beslissen bij meerderheid. Bij gelijke stand of helemaal geen stem gaat het bericht door: bij twijfel wordt het doorgestuurd.
+- Uitzondering: een route die binnen begint en daarna hop voor hop steeds verder van het middelpunt af gaat, wordt tegengehouden, ook als de meeste van die hops al buiten liggen. Anders zouden onbekende eerste hops spam uit een kleine cirkel laten ontsnappen. Hiervoor zijn coördinaten nodig, dus het geldt niet met de prefixlijst.
 - 1-byte paden worden nooit beoordeeld: één byte past op repeaters door het hele land.
 - Een hash die twee keer in hetzelfde pad voorkomt, telt één keer, en alleen richting "binnen": een typisch teken van een vervalst pad.
 
