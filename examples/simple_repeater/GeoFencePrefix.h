@@ -188,6 +188,7 @@ class Lookup {
   bool inside(GeoFence::Candidate c) const { return c != OUTSIDE; }
   bool located() const { return false; }
   double distance(GeoFence::Candidate, GeoFence::Candidate) const { return 0; }
+  double centreDistance(GeoFence::Candidate) const { return NAN; }  // never called: located() is false
 };
 
 // The file /geofence_pfx: "GEOP", version (1), count (u16), count x (prefix[3],

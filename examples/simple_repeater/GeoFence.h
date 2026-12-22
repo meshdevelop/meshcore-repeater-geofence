@@ -32,7 +32,10 @@
 //   help a packet escape it.
 // - A 3-byte hop 1 that occurs once and has exactly one candidate decides alone.
 // - Otherwise the first VOTE_HOPS voting hops decide by majority; a tie, or no
-//   vote at all, keeps the packet.
+//   vote at all, keeps the packet. Unless the first voting hop is inside and
+//   each next one, each on a single location, lies further from the centre:
+//   the route heads out of the circle, and the packet is dropped. Needs
+//   coordinates, so not with the prefix list.
 // - 1-byte paths are not judged: with thousands of repeaters a 1-byte hash
 //   matches some in any area by chance.
 
@@ -194,6 +197,7 @@ struct Result {
   bool judged = false;           // at least one hop voted
   bool inside = false;           // drop: the path starts inside the circle
   bool decided_by_hop1 = false;  // a unique 3-byte hop 1 decided alone
+  bool heading_out = false;      // dropped because the route heads out of the circle, not by majority
   uint8_t votes = 0;
   uint8_t inside_votes = 0;
   int8_t vote_hop[VOTE_HOPS] = {-1, -1, -1};  // 0-based hop index per vote
@@ -208,6 +212,7 @@ struct Result {
 //   bool inside(Candidate) const          whether a candidate is inside the circle
 //   bool located() const                  whether distance() is available
 //   double distance(Candidate, Candidate) km between two candidates
+//   double centreDistance(Candidate)      km from the circle centre (only when located())
 typedef uint16_t Candidate;
 
 // The full list with coordinates, and the circle.
@@ -226,9 +231,8 @@ class FullListLookup {
     for (uint32_t i = first; i < end; i++) out[n++] = (Candidate)i;
     return n;
   }
-  bool inside(Candidate c) const {
-    return distanceKm(_circle.lat, _circle.lon, _list.lat(c), _list.lon(c)) <= _circle.radius_km;
-  }
+  double centreDistance(Candidate c) const { return distanceKm(_circle.lat, _circle.lon, _list.lat(c), _list.lon(c)); }
+  bool inside(Candidate c) const { return centreDistance(c) <= _circle.radius_km; }
   bool located() const { return true; }
   double distance(Candidate a, Candidate b) const {
     return distanceKm(_list.lat(a), _list.lon(a), _list.lat(b), _list.lon(b));
@@ -325,26 +329,32 @@ Result classifyWith(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, c
     return res;
   }
 
+  // km from the centre of each voting hop placed on a single location, NAN otherwise
+  double vote_km[VOTE_HOPS] = {NAN, NAN, NAN};
   for (int h = 0; h < hop_count && res.votes < VOTE_HOPS; h++) {
     const detail::Hop& hop = hops[h];
     if (hop.n == 0) continue;
     int in_count = 0;
     for (int c = 0; c < hop.n; c++) in_count += lk.inside(hop.idx[c]);
     bool votes = false, in = false;
+    double km = NAN;
     if (in_count == hop.n || in_count == 0) {
       votes = true;
       in = in_count == hop.n;
+      if (hop.n == 1 && lk.located()) km = lk.centreDistance(hop.idx[0]);
     } else {
       int chosen = detail::resolveByNeighbours(h, hop, hops, hop_count, lk);
       if (chosen >= 0) {
         votes = true;
         in = lk.inside(hop.idx[chosen]);
+        km = lk.centreDistance(hop.idx[chosen]);  // resolved only with coordinates
       } else if (h == 0) {
         votes = true;  // hop 1 next to the sender: one candidate inside is enough
         in = true;
       }
     }
     if (!votes) continue;
+    vote_km[res.votes] = km;
     res.vote_hop[res.votes] = (int8_t)h;
     res.vote_inside[res.votes] = in;
     res.votes++;
@@ -352,6 +362,16 @@ Result classifyWith(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, c
   }
   res.judged = res.votes > 0;
   res.inside = res.inside_votes * 2 > res.votes;
+  // A route that starts inside and heads straight out: each voting hop, each on
+  // a single location, further from the centre than the one before. Unknown
+  // first hops would otherwise shift the vote to where the packet has already
+  // left a small circle (as RemoteTerm's classify_path_origin()).
+  if (!res.inside && res.votes == VOTE_HOPS && res.vote_inside[0] && lk.located()) {
+    bool out = true;
+    for (int i = 0; i < VOTE_HOPS && out; i++) out = !isnan(vote_km[i]);
+    for (int i = 1; i < VOTE_HOPS && out; i++) out = vote_km[i] > vote_km[i - 1];
+    if (out) res.inside = res.heading_out = true;
+  }
   return res;
 }
 

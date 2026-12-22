@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../../examples/simple_repeater/GeoFence.h"
+#include "../../examples/simple_repeater/GeoFencePrefix.h"
 #include "python_fixture.h"
 
 using namespace GeoFence;
@@ -531,6 +532,116 @@ TEST(GeoFenceOrigin, LongestPathIsHandled) {
   Result r = classify(p.bytes.data(), 2, p.count, f.list, c);
   // one hash repeated 32 times, outside the circle: never votes
   EXPECT_FALSE(r.judged);
+}
+
+// --- routes heading straight out of the circle -------------------------------
+//
+// RemoteTerm's TestHeadingOutOfCircle (tests/test_geofence_filter.py): the 22
+// Dec 2026 spam route, 15 km around Amsterdam. Two unknown first hops shift the
+// three voting hops to where the packet has already left the small circle; the
+// distances (2.9 -> 21.7 -> 63.9 km) show it heading out, so it is dropped.
+
+namespace {
+
+const double RIJNBUURT[2] = {52.346, 4.894};   // NL-AMS Rijnbuurt, 2.9 km
+const double BELGIUM[2] = {50.80, 5.47};       // 's Herenelderen
+const double ALMERE[2] = {52.376, 5.219};      // Almere Centrum, 21.7 km
+const double LOIC[2] = {52.52, 5.80};          // Infinity-LOIC-RPT, 63.9 km
+const double PE1HTB[2] = {52.62, 6.12};        // PE1HTB-RAK, 87.7 km
+
+std::vector<Rep> headingOutReps() {
+  return {
+      {"f0cb11", RIJNBUURT[0], RIJNBUURT[1]},
+      {"f0cb99", BELGIUM[0], BELGIUM[1]},
+      {"333601", ALMERE[0], ALMERE[1]},
+      {"1d3101", LOIC[0], LOIC[1]},
+      {"5a5a01", PE1HTB[0], PE1HTB[1]},
+      {"a00001", AMS_LAT, AMS_LON},
+      {"bbbb01", ALMERE[0], ALMERE[1]},   // two candidates, both outside
+      {"bbbb02", LOIC[0], LOIC[1]},
+  };
+}
+
+Result judge15(const ListFixture& f, const std::string& hex, uint8_t hash_size = 2) {
+  return judge(f, hex, hash_size, 15);
+}
+
+}  // namespace
+
+TEST(GeoFenceHeadingOut, SpamRouteOf22DecIsDropped) {
+  ListFixture f(headingOutReps());
+  // 4747 and F4CD unknown, F0CB resolved to Rijnbuurt by Almere, then LOIC, PE1HTB
+  Result r = judge15(f, "4747f4cdf0cb33361d315a5a");
+  EXPECT_EQ(r.votes, 3);
+  EXPECT_EQ(r.inside_votes, 1);
+  EXPECT_TRUE(r.vote_inside[0]);
+  EXPECT_TRUE(r.heading_out);
+  EXPECT_TRUE(r.inside);
+}
+
+TEST(GeoFenceHeadingOut, PassingThroughFromOutsideIsKept) {
+  ListFixture f(headingOutReps());
+  Result r = judge15(f, "3336a0001d31");  // Almere, Amsterdam, LOIC
+  EXPECT_EQ(r.votes, 3);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_FALSE(r.inside);
+}
+
+TEST(GeoFenceHeadingOut, NotSteadilyOutwardIsKept) {
+  ListFixture f(headingOutReps());
+  Result r = judge15(f, "a0001d313336");  // Amsterdam 0, LOIC ~64, Almere ~22 km
+  EXPECT_EQ(r.votes, 3);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_FALSE(r.inside);
+}
+
+TEST(GeoFenceHeadingOut, HopWithoutASingleLocationKeepsTheVote) {
+  ListFixture f(headingOutReps());
+  // Amsterdam, then BBBB (Almere or LOIC: outside either way, but no distance), PE1HTB
+  Result r = judge15(f, "a000bbbb5a5a");
+  EXPECT_EQ(r.votes, 3);
+  EXPECT_FALSE(r.vote_inside[1]);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_FALSE(r.inside);
+}
+
+TEST(GeoFenceHeadingOut, FewerThanThreeVotesIsATieAndKept) {
+  ListFixture f(headingOutReps());
+  Result r = judge15(f, "a0003336");  // Amsterdam, Almere: 1-1
+  EXPECT_EQ(r.votes, 2);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_FALSE(r.inside);
+}
+
+TEST(GeoFenceHeadingOut, ThreeByteHop1StillDecidesAlone) {
+  ListFixture f(headingOutReps());
+  Result r = judge15(f, "3336011d31015a5a01", 3);  // unique Almere decides: kept
+  EXPECT_TRUE(r.decided_by_hop1);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_FALSE(r.inside);
+  r = judge15(f, "a000013336011d3101", 3);  // unique Amsterdam decides: dropped
+  EXPECT_TRUE(r.decided_by_hop1);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_TRUE(r.inside);
+}
+
+TEST(GeoFenceHeadingOut, NeverWithThePrefixList) {
+  // The prefix list has no coordinates, so it can't see direction.
+  GeoFencePrefix::List l;
+  bool added;
+  GeoFencePrefix::Entry e;
+  ASSERT_TRUE(GeoFencePrefix::parseEntry("F0CB11:2", &e));
+  l.add(e, &added);
+  ASSERT_TRUE(GeoFencePrefix::parseEntry("A00001", &e));
+  l.add(e, &added);
+  Path p = path("4747f4cdf0cb33361d315a5a", 2);
+  Result r = classifyWith(p.bytes.data(), p.hash_size, p.count, GeoFencePrefix::Lookup(l));
+  EXPECT_FALSE(r.heading_out);
+  p = path("a00033361d31", 2);  // inside, outside, outside
+  r = classifyWith(p.bytes.data(), p.hash_size, p.count, GeoFencePrefix::Lookup(l));
+  EXPECT_EQ(r.votes, 3);
+  EXPECT_FALSE(r.heading_out);
+  EXPECT_FALSE(r.inside);
 }
 
 int main(int argc, char** argv) {

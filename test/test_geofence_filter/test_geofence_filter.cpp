@@ -505,6 +505,28 @@ TEST(GeoFenceKeys, NotDerivedBeforeLoad) {
   EXPECT_FALSE(filter.geo().keysDerived());
 }
 
+// A route heading straight out of the circle (22 Dec 2026) counts as a geofence
+// drop, and separately as heading out for the MQTT filter message.
+TEST_F(GeoFilterTest, HeadingOutCountsAsAGeofenceDrop) {
+  installList(encodeList({
+      {{0xf0, 0xcb, 0x11}, 52.346, 4.894},  // Rijnbuurt, inside
+      {{0xf0, 0xcb, 0x99}, 50.80, 5.47},    // Belgium, outside
+      {{0x33, 0x36, 0x01}, 52.376, 5.219},  // Almere
+      {{0x1d, 0x31, 0x01}, 52.52, 5.80},    // LOIC
+      {{0x5a, 0x5a, 0x01}, 52.62, 6.12},    // PE1HTB
+      {{0xa0, 0x00, 0x01}, 52.37, 4.90},    // Amsterdam centre
+  }));
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  EXPECT_FALSE(forwards(groupText("Public", {0x47, 0x47, 0xf4, 0xcd, 0xf0, 0xcb, 0x33, 0x36, 0x1d, 0x31, 0x5a, 0x5a}, 2)));
+  EXPECT_EQ(filter.geo().counters().inside, 1u);
+  EXPECT_EQ(filter.geo().counters().heading_out, 1u);
+  // a plain majority drop (Amsterdam, Rijnbuurt, Almere) doesn't count as heading out
+  EXPECT_FALSE(forwards(groupText("Public", {0xa0, 0x00, 0xf0, 0xcb, 0x33, 0x36}, 2)));
+  EXPECT_EQ(filter.geo().counters().inside, 2u);
+  EXPECT_EQ(filter.geo().counters().heading_out, 1u);
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
