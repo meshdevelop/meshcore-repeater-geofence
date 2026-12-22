@@ -154,7 +154,6 @@ class GeoFenceFilter {
     uint32_t checked = 0;  // group texts on a listed channel (or any, with *) with a 2/3-byte path
     uint32_t judged = 0;   // ... of which at least one hop could be placed
     uint32_t inside = 0;   // ... of which started inside: dropped (or would be, in dry run)
-    uint32_t heading_out = 0;  // ... of those, dropped because the route heads out of the circle
   };
 
   struct Key {
@@ -660,7 +659,6 @@ class GeoFenceFilter {
     if (r.judged) _cnt.judged++;
     if (!r.inside) return false;
     _cnt.inside++;
-    if (r.heading_out) _cnt.heading_out++;
     return true;
   }
 

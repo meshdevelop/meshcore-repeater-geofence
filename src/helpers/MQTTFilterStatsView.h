@@ -154,7 +154,6 @@ struct MQTTFilterStatsView {
   int32_t  geo_fetch_age_s = -1;          // seconds since the last download result, -1 = none
   const char* geo_fetch_detail = nullptr; // why it failed or waits
   uint32_t geo_checked = 0, geo_judged = 0, geo_dropped = 0;
-  uint32_t geo_heading_out = 0;           // part of geo_dropped: the route heads out of the circle
 
   // --- repeated-hop rule (meshdevelop fork; left out of the message unless loop_present) ---
   bool     loop_present = false;

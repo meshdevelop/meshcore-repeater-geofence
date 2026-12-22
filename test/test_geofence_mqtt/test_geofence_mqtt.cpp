@@ -44,7 +44,6 @@ static void geo(MQTTFilterStatsView& v) {
   v.geo_checked = 340;
   v.geo_judged = 300;
   v.geo_dropped = 12;
-  v.geo_heading_out = 3;
 }
 
 // DMC's worst case from test_mqtt_filter_stats_json (HeavyRealisticPayloadFitsThePublishBuffer),
@@ -165,7 +164,6 @@ TEST(GeoFenceMqtt, PublishesTheBlockAndTheTotal) {
   EXPECT_EQ(g["checked"].as<uint32_t>(), 340u);
   EXPECT_EQ(g["judged"].as<uint32_t>(), 300u);
   EXPECT_EQ(g["dropped"].as<uint32_t>(), 12u);
-  EXPECT_EQ(g["heading_out"].as<uint32_t>(), 3u);  // part of dropped
 }
 
 TEST(GeoFenceMqtt, AllChannelsOnlyWhenSet) {
@@ -231,7 +229,7 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
   v.geo_fetch = "unsupported";
   v.geo_fetch_age_s = 2147483647;
   v.geo_fetch_detail = "new list unknown format 0123456789012";  // 39 chars, the buffer's limit
-  v.geo_checked = v.geo_judged = v.geo_dropped = v.geo_heading_out = 4294967295u;
+  v.geo_checked = v.geo_judged = v.geo_dropped = 4294967295u;
   size_t with = render(v).size();
   printf("worst-case filter payload: %u bytes without, %u with the geofence (buffer %u)\n", (unsigned)without,
          (unsigned)with, (unsigned)PUBLISH_BUFFER);

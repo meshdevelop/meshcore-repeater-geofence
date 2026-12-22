@@ -281,7 +281,6 @@ namespace MQTTFilterStatsJson {
       geo["checked"] = v.geo_checked;
       geo["judged"] = v.geo_judged;
       geo["dropped"] = v.geo_dropped;           // also in totals.geo
-      geo["heading_out"] = v.geo_heading_out;   // part of dropped
     }
 
     // Repeated-hop rule (meshdevelop fork): only in builds that have it.
