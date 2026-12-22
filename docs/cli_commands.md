@@ -306,11 +306,14 @@ Find more information in [packet_filter_reference.md](packet_filter_reference.md
 
 Configuration and statistics are kept apart: `filter <setting>` shows and changes a setting, `filter stats <topic>` reports what that setting dropped.
 
+**STM32 repeaters** (wio-e5, wio-e5-mini, RAK3x72, Tiny Relay, Nucleo WL55JC) leave out `filter flow`, `filter whitelist`, `filter advert time`, `filter hops unscoped`, `filter multipart`, `filter watch`, `filter allow`, `filter path first` and `filter key` for lack of flash; those reply `> Filter: <name> not supported on this board`. See [STM32 repeaters](packet_filter_reference.md#stm32-repeaters-256-kb-flash).
+
 ---
 
 ### Enabling and resetting
 **Usage:**
-- `filter help` — list every subcommand
+- `filter help` — the core commands and the help groups
+- `filter help <group>` — one group's settings and their `filter stats` topics; groups: `limits` (hops, rate, snr, age, advert, multipart, flow), `route` (path, loop, hash), `channels` (channel, whitelist, watch), `content` (sender, text, allow, malformed)
 - `filter on`
 - `filter off`
 - `filter reset` — restore the default settings (counters are not affected)
@@ -338,7 +341,7 @@ filter
 
 ### Drop statistics per topic
 **Usage:**
-- `filter stats` — list the available topics
+- `filter stats` — the topics outside the groups (`top`, `air`); the rest are listed per group by `filter help <group>`
 - `filter stats hops`
 - `filter stats rate`
 - `filter stats hash`
@@ -352,6 +355,10 @@ filter
 - `filter stats age` — group texts dropped by the message age limit (`filter age <minutes>|off`)
 - `filter stats allow` — per allow exception, the messages from senders it covers
 - `filter stats snr` — floods dropped by the minimum SNR
+- `filter stats loop` — looped floods dropped by the loop check, per packet type
+- `filter stats whitelist` — group texts dropped because their channel is not whitelisted
+- `filter stats unscoped` — un-scoped floods dropped per type by `filter hops unscoped`, with the limit in brackets
+- `filter stats multipart` — MULTIPART packets dropped per carried type by `filter multipart`
 
 **Example:**
 ```text
@@ -378,6 +385,28 @@ filter stats hops
 
 ---
 
+### Un-scoped hop limits
+**Usage:**
+- `filter hops unscoped` — list the types that have one
+- `filter hops unscoped <type> <max_hops>|off`
+
+**Parameters:**
+- `type`: Packet type ID, `00`–`11`. See `filter types`.
+- `max_hops`: `0`–`64`; `off` clears it. Default: off for every type.
+
+**Note:** Applies to un-scoped floods only (a plain flood, or a transport flood with code 0). Scoped floods and direct packets keep the normal `filter hops` limit, so e.g. `filter hops unscoped 07 1` keeps un-scoped logins local while scoped ones travel further. Drops are reported by `filter stats unscoped`.
+
+---
+
+### Multipart check
+**Usage:**
+- `filter multipart` — show the current state
+- `filter multipart on|off`
+
+**Note:** Off by default. When on, a MULTIPART packet must also pass the `filter hops` and `filter hops unscoped` limits of the payload type it carries, so wrapping a type in MULTIPART does not get it past them. Drops are reported per carried type by `filter stats multipart`. The current routing code does not relay MULTIPART floods at all, so today the check has nothing to drop; it guards against that changing.
+
+---
+
 ### Rate limits
 **Usage:**
 - `filter rate` — show the current limits
@@ -393,7 +422,7 @@ filter stats hops
 
 ---
 
-### Channel filtering (GRP_TXT)
+### Channel filtering (GRP_TXT, GRP_DATA)
 **Usage:**
 - `filter channel list`
 - `filter channel add <#name | Public>`
@@ -401,9 +430,41 @@ filter stats hops
 - `filter channel remove <#name | Public>`
 
 **Parameters:**
-- `name`: Channel name to block, starting with `#` (the key is derived from the whole name, `#` included), or `Public` for the public channel. Any other name is refused. Group-text packets on a blocked channel are dropped.
+- `name`: Channel name to block, starting with `#` (the key is derived from the whole name, `#` included), or `Public` for the public channel. Any other name is refused. Group-text and group-data packets on a blocked channel are dropped.
 
 **Note:** Up to 16 channels can be blocked. The value in brackets is the channel hash byte. A plain `add` drops a packet only when its MAC also checks out under the channel's key, so other channels sharing the hash byte (about one in 256) are still forwarded. `add hash` drops on the hash byte alone and is listed with `hash`; adding a listed channel again switches its mode. Drops per channel are reported by `filter stats channel`.
+
+---
+
+### Channel whitelist (GRP_TXT, GRP_DATA)
+**Usage:**
+- `filter whitelist` — show the usage
+- `filter whitelist on` / `filter whitelist off`
+- `filter whitelist list`
+- `filter whitelist add <#name | Public | hex byte>`
+- `filter whitelist add hash <#name | Public>`
+- `filter whitelist remove <name>`
+- `filter whitelist limit` — show the daily limit for unlisted channels
+- `filter whitelist limit <1-9999>` / `filter whitelist limit off`
+- `filter whitelist limit hour <0-23>`
+- `filter whitelist limit list` / `filter whitelist limit reset`
+
+**Parameters:**
+- `name`: A channel name starting with `#`, `Public`, or a private channel's hash byte as two hex digits (for example `5A` or `0x5a`).
+- `limit`: Group packets an unlisted channel may send per day (default `off`: none).
+- `hour`: UTC hour of the daily check (default `0`).
+
+**Example:**
+```text
+filter whitelist add Public
+filter whitelist add #regio-noord
+filter whitelist on
+> Filter: whitelist on
+```
+
+**Note:** When on and not empty, only group texts and group data on a listed channel are relayed; an empty list has no effect. Matching is the same as `filter channel`: a plain `add` also checks the MAC under the channel's key, `add hash` and a hex byte match the hash byte alone. Public and watched channels (`filter watch`) are relayed only when listed. The block list is checked first, dry-run is honoured, and all other packet types (direct messages, adverts, ACKs, paths, requests, trace) are never affected. Not to be confused with `filter allow`, which lets a sender past the sender/text rules. Up to 16 channels. Drops are reported by `filter stats whitelist`.
+
+**Daily limit:** With `filter whitelist limit <n>`, an unlisted channel may still send `n` group packets a day before it is blocked. Channels are counted by hash byte, so channels sharing a hash byte share one budget. A channel that went over stays blocked until the daily check and then one more day; one that keeps going over stays blocked. The check runs at `hour` UTC but never less than 20 hours of uptime after the previous one (no early release when the clock is corrected), at the latest after 26 hours, and every 24 hours of uptime while the clock is unset. Counts and blocks live in RAM and start afresh at a reboot; the limit and hour are saved. `list` shows the blocked (`over`, `held`) and counted hash bytes, `reset` releases them all. Dry-run is honoured; `filter stats whitelist` adds a line with the limit's counts.
 
 ---
 
@@ -442,6 +503,45 @@ filter stats hops
 
 ---
 
+### Advert timestamp check
+**Usage:**
+- `filter advert time` — show the state, skew and cache fill
+- `filter advert time on|off`
+- `filter advert time <skew minutes>`
+
+**Parameters:**
+- `skew minutes`: `1`–`10080`. Default: `60`.
+
+**Note:** Off by default. Drops a relayed advert whose timestamp is not newer than the last one relayed from the same origin (a replay), or that is more than `skew` minutes ahead of the repeater's clock (only once that clock is set). Origins whose own clock looks unset are never treated as replays. The last timestamps of up to 256 origins are kept in RAM (2 KB); `filter advert clear` forgets them. Drops are reported on the second line of `filter stats advert`.
+
+---
+
+### Per-flow limits
+**Usage:**
+- `filter flow` — show the settings
+- `filter flow on|off`
+- `filter flow <req|conv|group|anon> <burst> <secs>`
+- `filter flow direct on|off`
+- `filter flow acl <multiplier>`
+- `filter flow clear` — forget every tracked flow
+- `filter flow sweep <targets> <minutes>|off`
+- `filter flow dead <requests> <minutes>|off`
+- `filter stats flow` — tracked flows, machine-made flows, evictions and drops per class
+- `filter stats sweep` / `filter stats dead`
+
+**Parameters:**
+- `burst`: `0`–`255` packets a flow may send back to back; `0` turns the class off.
+- `secs`: `1`–`3600`, seconds for an empty bucket to refill completely.
+- `multiplier`: `1`–`16` (default `4`), bucket and refill multiplier for flows to or from saved, non-guest access-list contacts.
+- `targets`: `1`–`8`, different nodes one login key may log in to per window; `minutes`: `1`–`1440`, the window.
+- `requests`: `1`–`50`, unanswered requests before a flow is held; `minutes`: `1`–`1440`, one request per this period passes while held.
+
+**Default:** off; `req 3/60s`, `conv 6/20s`, `group 10/12s`, `anon 4/150s`; direct off; sweep off; dead off.
+
+**Note:** Each conversation gets its own token bucket, checked before the shared per-type rate limit: `req` = REQ/RESPONSE and `conv` = TXT_MSG/PATH keyed on destination + source hash, `group` = group text keyed on channel hash + first relay hop, `anon` = logins keyed on destination + sender key prefix. With `direct on` direct-routed packets are limited too (the rest of the filter still ignores them). Flows with machine-like timing refill at half the rate. Up to 32 flows are tracked in RAM (512 bytes). `sweep` caps how many different nodes one login key reaches through this repeater (repeats to a used node pass; access-list keys exempt). `dead` holds a flooded REQ/login flow A→B whose last `requests` relayed requests saw no reply from B to A; any RESPONSE, PATH or TXT_MSG from B to A clears it, and a flow quiet for 24 h starts over. Both work with `flow` on or off and keep their own tables (320 + 384 bytes). Follows `filter on/off` and `filter dryrun`. See [packet_filter_reference.md](packet_filter_reference.md#per-flow-limits).
+
+---
+
 ### Minimum SNR
 **Usage:**
 - `filter snr` — show the current minimum
@@ -454,16 +554,47 @@ filter stats hops
 
 ---
 
+### Loop check
+**Usage:**
+- `filter loop` — show the current state
+- `filter loop <on|off>`
+
+**Default:** `off`
+
+**Note:** Drops a flood whose path holds the same repeater hash twice: it went round a loop of repeaters. Only 2- and 3-byte path hashes are checked (1-byte hashes collide too often to show a loop); direct-routed and priority packets are never affected. Unlike `set loop.detect`, which only looks for this repeater's own ID, it catches a loop between any repeaters on the way. It runs before the rate limits, so a looped flood never uses up a rate budget. Drops are reported by `filter stats loop`. See [packet_filter_reference.md](packet_filter_reference.md#loop-check).
+
+---
+
 ### Blocked path prefixes
 **Usage:**
 - `filter path list`
 - `filter path add <hex>`
 - `filter path remove <hex>`
+- `filter path first` — show which hops are matched
+- `filter path first <1-3>` / `filter path first off`
 
 **Parameters:**
-- `hex`: Repeater ID prefix, 2–8 hex digits (whole bytes). Up to 8 prefixes.
+- `hex`: Repeater ID prefix, 2–8 hex digits (whole bytes). Up to 16 prefixes.
+- `first`: Match only the first 1–3 hops of the path (where the packet entered the mesh), or `off` (default) for any hop.
 
-**Note:** Drops flood packets whose path contains a repeater ID starting with the prefix. See [packet_filter_reference.md](packet_filter_reference.md#blocked-path-prefixes) for how a prefix is matched against the packet's path hash size. Drops per prefix are reported by `filter stats path`.
+**Note:** Drops flood packets whose path contains a repeater ID starting with the prefix; with `first <n>`, only when one of the first `n` path entries does, so traffic that merely passes through a blocked repeater later on is still relayed. See [packet_filter_reference.md](packet_filter_reference.md#blocked-path-prefixes) for how a prefix is matched against the packet's path hash size (unchanged by `first`, including the 1-byte rule). The sender writes the start of a path and can forge it, so `first` reduces a nuisance rather than guaranteeing where traffic came from. Drops per prefix are reported by `filter stats path`, which adds a line with how many packets `first` let through.
+
+---
+
+### Full-key rules (ADVERT, ANON_REQ)
+**Usage:**
+- `filter key list [from]`
+- `filter key add <hex> [secs]`
+- `filter key remove <hex>`
+- `filter key clear`
+- `filter stats key [from]` — drops per rule
+
+**Parameters:**
+- `hex`: Public key prefix, 8–16 hex digits (4–8 bytes). Up to 16 rules.
+- `secs`: `0`–`65535`. `0` (the default) blocks; otherwise one matching packet is relayed per `secs` seconds.
+- `from`: the rule to start the list at; a reply that cannot hold every rule ends with `more: <n>`.
+
+**Note:** Matches the full public key carried by adverts (the origin) and logins (the ANON_REQ sender). The longest matching prefix decides. Checked before every other filter rule, for flood and direct packets, and also for access-list contacts. Follows `filter on/off` and `filter dryrun`. See [packet_filter_reference.md](packet_filter_reference.md#full-key-rules).
 
 ---
 
@@ -506,7 +637,7 @@ filter stats hops
 - `sender`: A sender pattern, as for `filter sender`.
 - `channel` (optional): `Public`, a watched channel's name, or a `#name`; omitted or `any` means every channel the rules read.
 
-**Note:** Up to 8. An exception only skips the sender and text rules, not the rate limit, the age limit or channel blocking. Remove one with the channel it was added with. Counts are reported by `filter stats allow`.
+**Note:** Up to 8. An exception only skips the sender and text rules, not the rate limit, the age limit, channel blocking or the channel whitelist (`filter whitelist`, which picks channels, not senders). Remove one with the channel it was added with. Counts are reported by `filter stats allow`.
 
 ---
 
@@ -546,29 +677,10 @@ filter stats hops
 - a page out of range → `> Geo: error page range is 1-2`
 - on builds without the full list (nRF52, e.g. SenseCAP Solar): `filter geo <lat> <lon> <km>` → `> Geo: circle not supported on this build, use 'filter geo prefix add'`; `filter geo list|update|url` → `> Geo: list not supported on this build`; `filter geo on` with an empty prefix list → `> Geo: error 'filter geo prefix add' first`; status → `> Geo: on prefix list, list 132, dropped 4 of 6, ch Public`
 - on builds with the full list, but none loaded and prefixes set: status shows `list none (prefix list 3)`
-- any save that fails → `> Geo: error could not save settings` (`> Loop: error could not save settings` for `filter loop on|off`); the change is in use until the next reboot
+- any save that fails → `> Geo: error could not save settings`; the change is in use until the next reboot
 
 **Note:** Drops a group text on a listed channel (default: Public, up to 4; `*` = every channel) when its path starts inside the circle, judged from the first repeaters in the path and a list of repeater locations in `/geofence.bin`. 1-byte paths are not judged. Observer builds download the list 90 s after boot and then daily while the geofence is on, and only when free memory allows a TLS connection; a failed download keeps the old list. Settings are kept in `/geofence_prefs`, apart from the other filter settings. Boards without the memory for the full list (nRF52, STM32, RP2040) judge with the prefix list instead (`/geofence_pfx`, up to 256 prefixes, filled by CLI); ESP32 builds use the prefix list when no full list is loaded. Follows `filter on/off` and `filter dryrun`. See "Geofence" in `docs/packet_filter_reference.md`.
 
-
----
-
-### Repeated hops (meshdevelop fork)
-**Usage:**
-- `filter loop` — status: on/off and drops
-- `filter loop on` / `filter loop off`
-- `filter stats loop` — drops since boot or `clear stats`, and the three payload types with most drops
-- `filter loop help`
-
-**Example:**
-```text
-filter loop
-> Loop: on, dropped 12
-filter stats loop
-> Loop stats: on, dropped 12, top 05:9 04:3
-```
-
-**Note:** Off by default. When on, a flood whose path holds the same 2- or 3-byte repeater hash twice is not relayed, whatever its payload type. 1-byte paths and direct-routed packets are never judged. Unlike `set loop.detect`, which only counts this repeater's own hash, it catches a loop between any repeaters on the way. Runs right after `filter hash`, before the path block list and the rate limits. The setting is kept in `/loop_prefs`, apart from the other filter settings, and `filter reset` leaves it. Follows `filter on/off` and `filter dryrun` (`would drop` in `filter stats loop`). See "Repeated hops" in `docs/packet_filter_reference.md`.
 ---
 
 ### Message age limit
@@ -791,7 +903,7 @@ Refer to the node's manual for the correct settings to use.
 **Notes:**
 - This controls the external LoRa FEM receive-path LNA where the board supports it.
 - This is separate from `radio.rxgain`, which controls the radio chip receive gain mode.
-- The LNA raises every level the radio reports, noise included, by roughly 15–20 dB; SNR is not affected. On repeaters (meshdevelop fork) a successful `set` restarts the noise floor estimate as soon as the radio is idle, so the reported noise floor follows the new state within a minute or two. Without that, the estimate only accepts samples below its current value + 14 dB and cannot follow the jump when the LNA is switched on.
+- On a repeater a successful change restarts the noise floor estimate once the radio is idle, so it follows the change in gain at once instead of staying at the old level.
 
 ---
 

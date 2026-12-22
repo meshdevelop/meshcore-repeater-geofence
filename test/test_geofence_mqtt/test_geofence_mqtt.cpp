@@ -10,7 +10,7 @@
 
 #include "helpers/MQTTFilterStatsJson.h"
 
-static const size_t PUBLISH_BUFFER = 8192;   // MQTTBridge::FILTER_JSON_BUFFER_SIZE
+static const size_t PUBLISH_BUFFER = 12288;   // MQTTBridge::FILTER_JSON_BUFFER_SIZE
 
 static void envelope(MQTTFilterStatsView& v) {
   v.origin = "repeater-1";
@@ -130,6 +130,36 @@ static void heavy(MQTTFilterStatsView& v) {
   v.bat_gate_mv = 29999; v.bat_gate_cut_mv = 29998; v.bat_gate_resume_mv = 30000;
   v.bat_gate_secs = 4294967295u; v.bat_gate_suspends = 4294967295u; v.bat_gate_held = 4294967295u;
 
+  // repeater rules added after the first release, every counter at its maximum
+  v.loop_enabled = true; v.loop_total = 4294967295u;
+  v.whitelist_enabled = true; v.whitelist_channels = 255; v.whitelist_total = 4294967295u;
+  v.multipart_enabled = true; v.multipart_total = 4294967295u;
+  v.unscoped_total = 4294967295u;
+  for (int i = 0; i < MQTTFilterStatsView::TYPE_COUNT; i++) {
+    v.loop_type[i] = 4294967295u;
+    v.unscoped_max[i] = 64;
+    v.unscoped_drops[i] = 4294967295u;
+  }
+  v.advert_time_enabled = true; v.advert_skew_mins = 65535;
+  v.advert_replay = v.advert_future = 4294967295u;
+  v.flow_enabled = true; v.flow_direct = true; v.flow_acl_mult = 16;
+  for (int i = 0; i < MQTTFilterStatsView::FLOW_CLASSES; i++) v.flow_class[i] = { 255, 3600, 4294967295u };
+  v.flow_direct_drops = v.flow_evicted = 4294967295u;
+  v.flow_tracked = v.flow_slots = v.flow_machine = 255;
+  v.sweep_targets = 8; v.sweep_mins = 1440; v.sweep_drops = 4294967295u; v.sweep_tracked = 16;
+  v.dead_requests = 50; v.dead_mins = 1440; v.dead_drops = v.dead_revived = 4294967295u;
+  v.dead_tracked = v.dead_held = 32;
+  v.whitelist_limit = 9999; v.whitelist_limit_hour = 23;
+  v.whitelist_limit_passed = v.whitelist_limit_over = v.whitelist_limit_checks = 4294967295u;
+  v.whitelist_limit_blocked = 256;
+  v.path_first = 3; v.path_later = 4294967295u;
+  v.key_total = 4294967295u;
+  for (int i = 0; i < MQTTFilterStatsView::KEY_RULES; i++) {
+    snprintf(v.keys[i].prefix, sizeof(v.keys[i].prefix), "%016X", 0x0102030405060708ULL + i);   // the longest prefix
+    v.keys[i].secs = 65535;
+    v.keys[i].drops = 4294967295u;
+  }
+  v.key_count = MQTTFilterStatsView::KEY_RULES;
 }
 
 
@@ -236,15 +266,6 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
   EXPECT_LT(with - without, 400u);
   EXPECT_LT(with, PUBLISH_BUFFER);
 
-  // the repeated-hop rule (meshdevelop fork) on top, every type counted
-  v.loop_present = true;
-  v.loop_enabled = true;
-  v.loop_dropped = 4294967295u;
-  for (int i = 0; i < 16; i++) v.loop_type[i] = 4294967295u;
-  size_t with_loop = render(v).size();
-  printf("worst-case filter payload: %u bytes with the repeated-hop rule too\n", (unsigned)with_loop);
-  EXPECT_LT(with_loop - with, 400u);
-  EXPECT_LT(with_loop, PUBLISH_BUFFER);
 }
 
 int main(int argc, char** argv) {

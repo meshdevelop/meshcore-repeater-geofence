@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include "FilterExport.h"
 #include <algorithm>
 #include <climits>
 #include <stdlib.h>  // for qsort()
@@ -19,10 +20,6 @@
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
 #include <SHA256.h>
-#include "FemRxGainChange.h"  // meshdevelop fork: noise floor reset after an LNA change
-
-// meshdevelop fork: one repeater per firmware, so a file-level flag keeps MyMesh.h untouched.
-static FemRxGainChange::PendingReset s_fem_nf_reset;
 
 /* ------------------------------ Config -------------------------------- */
 
@@ -1000,7 +997,8 @@ void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
 
 int MyMesh::calcRxDelay(float score, uint32_t air_time) const {
   if (_prefs.rx_delay_base <= 0.0f) return 0;
-  return (int)((pow(_prefs.rx_delay_base, 0.85f - score) - 1.0) * air_time);
+  // double pow, like Dispatcher's: pow(float, float) would link powf as well (~2 KB)
+  return (int)((pow((double)_prefs.rx_delay_base, (double)(0.85f - score)) - 1.0) * air_time);
 }
 
 uint32_t MyMesh::getRetransmitDelay(const mesh::Packet *packet) {
@@ -2261,8 +2259,6 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     if (sets_clock && memcmp(reply, "OK", 2) == 0) {
       _mesh_clock.markExternal(MeshClock::SRC_ADMIN);
     }
-    // meshdevelop fork: the noise floor estimate can't follow the LNA switching on; restart it
-    if (FemRxGainChange::isChange(command, reply)) s_fem_nf_reset.mark();
   }
 }
 
@@ -2510,6 +2506,9 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
   }
   v.allow_count = na;
 
+  // loop, whitelist, unscoped hops, multipart, advert time, per-flow limiter
+  FilterExport::fillRules(v, _filter, millis());
+
   // duty-cycle region gating state (lets the observer see which repeaters are
   // shedding inter-region traffic, and how hard, across the mesh)
   v.dc_gate_enabled = _prefs.dc_gate_enabled != 0;
@@ -2598,13 +2597,6 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
     v.geo_dropped = g.counters().inside;
   }
 #endif
-  {  // meshdevelop fork: repeated-hop rule
-    const LoopFilter& lf = _filter.loopCheck();
-    v.loop_present = true;
-    v.loop_enabled = lf.enabled();
-    v.loop_dropped = lf.counters().dropped;
-    for (int i = 0; i < LOOP_TYPE_COUNT && i < 16; i++) v.loop_type[i] = lf.counters().type[i];
-  }
 
   char origin[32];
   MQTTBridge::getEffectiveMqttOrigin(_prefs.node_name, _cli.getObserverPrefs(), origin, sizeof(origin));
@@ -2624,7 +2616,7 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
   if (s_boot_id == 0) s_boot_id = (uint16_t)((getRTCClock()->getCurrentTime() & 0xFFFF) | 1);
   v.boot_id = s_boot_id;
 
-  // Serialize straight into the bridge's publish buffer (no second 8 KB copy).
+  // Serialize straight into the bridge's publish buffer (no second copy).
   size_t cap = 0;
   char* json_buf = bridge->acquireFilterStatsBuffer(&cap);
   if (!json_buf) return;   // previous snapshot still in flight
@@ -2793,10 +2785,6 @@ void MyMesh::loop() {
   // MQTT processing runs in a separate FreeRTOS task on Core 0, so we don't call bridge.loop() here
   mesh::Mesh::loop();
   radio2Loop();
-  s_fem_nf_reset.poll(isSending() || _radio->isReceiving(), [this] {  // meshdevelop fork, see FemRxGainChange.h
-    _radio->resetAGC();
-    return _radio->getNoiseFloor();
-  });
 
 #ifdef WITH_MQTT_BRIDGE
   _bridge_ctl.poll(*this, bridge);
@@ -3113,6 +3101,7 @@ void MyMesh::pushSNMPStats(uint32_t now) {
   t.text = c.text;
   t.age = c.age;
   t.air_ms = c.air_ms;
+  FilterExport::fillSnmp(t, _filter, millis());
   _snmp_agent.updateFilterStats(t);
 }
 #endif

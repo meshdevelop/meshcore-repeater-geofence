@@ -5,7 +5,7 @@
 Een repeater stuurt elke flood die hij hoort door, dus één ontsporende node of spammer kan de zendtijd van een hele regio opvullen. Deze pagina legt uit wat een repeater daartegen kan doen, in twee delen:
 
 1. **Het pakketfilter van Dutch-MeshCore (DMC).** Onderdeel van de repeaterfirmware van DMC, bovenop de MeshCore-firmware waarop die is gebaseerd.
-2. **De toevoegingen in deze fork** (`meshdevelop/meshcore-repeater-geofence`): een geofence die spam herkent aan de plek waar die het mesh binnenkomt, en een controle op pakketten die een rondje hebben gelopen.
+2. **De toevoegingen in deze fork** (`meshdevelop/meshcore-repeater-geofence`): een geofence die spam herkent aan de plek waar die het mesh binnenkomt.
 
 **Waarom deze fork bestaat.** Om aan de spam uit de omgeving van Amsterdam te ontkomen, stoppen sommige repeaterbeheerders met het doorsturen van floods voor de hele regio `nl` en houden ze alleen hun eigen regionale scopes over. Dat houdt de spam tegen, maar ook elke landelijke flood uit de rest van het land, hoe ver van Amsterdam die ook is verstuurd: groepsberichten, maar ook DM's, hun ontvangstbevestigingen en padberichten. De geofence in deze fork is bedoeld als vriendelijker alternatief: hij houdt alleen tegen wat het mesh binnenkomt in de buurt van de bron van de spam, en stuurt al het andere gewoon door, `nl` inbegrepen.
 
@@ -69,7 +69,7 @@ De geofence draait dat om. Hij kijkt waar elk bericht het mesh binnenkwam en hou
 
 Heb je de regio `nl` uitgezet vanwege de spam, dan is dit de voorgestelde route: zet `nl` terug (`region put nl`, `region save`), zet de geofence in proefdraaimodus aan, voeg de kanalen toe waar de spam ook op verschijnt (`filter geo channel add #nl`, of `*` voor elk kanaal), en controleer met `filter stats geo` dat hij de spam vangt voordat je hem op scherp zet.
 
-Beide regels haken in op het filter van DMC: ze volgen `filter on/off` en `filter dryrun`, wat ze tegenhouden telt mee in de bespaarde zendtijd, en ze hebben hun eigen statistieken. Hun instellingen staan in eigen bestanden (`/geofence_prefs`, `/loop_prefs`), zodat ze een firmware-update in beide richtingen overleven, ook een uitstapje naar de firmware van DMC, en `filter reset` laat ze ongemoeid. Op DMC-firmware antwoorden de commando's met `Filter: command error`.
+De geofence haakt in op het filter van DMC: hij volgt `filter on/off` en `filter dryrun`, wat hij tegenhoudt telt mee in de bespaarde zendtijd, en hij heeft zijn eigen statistieken. De instellingen staan in een eigen bestand (`/geofence_prefs`), zodat ze een firmware-update in beide richtingen overleven, ook een uitstapje naar de firmware van DMC, en `filter reset` laat ze ongemoeid. Op DMC-firmware antwoorden de commando's met `Filter: command error`.
 
 ### Geofence: spam herkennen aan waar die het mesh binnenkomt
 
@@ -117,14 +117,16 @@ python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
 
 Details in `docs/packet_filter_reference.md`, onder "The prefix list".
 
-### Herhaalde hops: pakketten tegenhouden die een rondje hebben gelopen
+### Luscontrole: pakketten tegenhouden die een rondje hebben gelopen
+
+*Eerst een toevoeging van deze fork; sinds 18 december 2026 onderdeel van het filter van DMC zelf.*
 
 Een repeater stuurt een flood maar één keer door, dus een pad waarin dezelfde repeater-ID twee keer voorkomt, betekent dat het pakket ergens in een lus is beland, of dat het pad is vervalst. Het nog eens doorsturen kost alleen maar zendtijd.
 
 ```
 filter loop on                  # standaard uit
-filter loop                     # status en aantal tegengehouden
-filter stats loop               # tegengehouden, met de drie meest getroffen pakkettypes
+filter loop                     # aan of uit
+filter stats loop               # tegengehouden, per pakkettype
 ```
 
 - Elk flood-type wordt beoordeeld, met een pad van 2 of 3 bytes. 1-byte paden en direct gerouteerde pakketten blijven altijd ongemoeid.

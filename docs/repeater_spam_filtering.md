@@ -5,7 +5,7 @@
 A repeater relays every flood it hears, so one misbehaving node or spammer can fill the airtime of a whole region. This page explains what a repeater can do about that, in two parts:
 
 1. **The packet filter of Dutch-MeshCore (DMC).** Part of DMC's repeater firmware, on top of the MeshCore firmware it is based on.
-2. **The additions in this fork** (`meshdevelop/meshcore-repeater-geofence`): a geofence that recognises spam by where it enters the mesh, and a check for packets that went round a loop.
+2. **The additions in this fork** (`meshdevelop/meshcore-repeater-geofence`): a geofence that recognises spam by where it enters the mesh.
 
 **Why this fork exists.** To escape the spam from the Amsterdam area, some repeater owners stop relaying floods scoped to the whole `nl` region and keep only their own regional scopes. That stops the spam, but also every nationally scoped flood from the rest of the country, however far from Amsterdam it was sent: group texts, but also DMs, their delivery confirmations and path returns. The geofence in this fork is meant as a friendlier alternative: it drops only what enters the mesh near the source of the spam, and keeps relaying everything else, `nl` included.
 
@@ -69,7 +69,7 @@ The geofence turns that around. It looks at where each message entered the mesh 
 
 If you dropped the `nl` region because of the spam, the suggested path is: put `nl` back (`region put nl`, `region save`), switch the geofence on in dry run, add the channels the spam also uses (`filter geo channel add #nl`, or `*` for every channel), and check with `filter stats geo` that it catches the spam before you enforce it.
 
-Both rules hook into DMC's filter: they follow `filter on/off` and `filter dryrun`, their drops count towards the saved airtime, and they report their own statistics. Their settings live in their own files (`/geofence_prefs`, `/loop_prefs`), so they survive a firmware update in either direction, including a visit to DMC's firmware, and `filter reset` leaves them alone. On DMC firmware the commands answer `Filter: command error`.
+The geofence hooks into DMC's filter: it follows `filter on/off` and `filter dryrun`, its drops count towards the saved airtime, and it reports its own statistics. Its settings live in their own file (`/geofence_prefs`), so they survive a firmware update in either direction, including a visit to DMC's firmware, and `filter reset` leaves them alone. On DMC firmware the commands answer `Filter: command error`.
 
 ### Geofence: recognising spam by where it enters the mesh
 
@@ -117,14 +117,16 @@ python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
 
 Details in `docs/packet_filter_reference.md`, under "The prefix list".
 
-### Repeated hops: dropping packets that went round a loop
+### Loop check: dropping packets that went round a loop
+
+*First an addition of this fork; part of DMC's own filter since 18 December 2026.*
 
 A repeater relays a flood only once, so a path in which the same repeater ID occurs twice means the packet went round a loop somewhere, or the path was forged. Relaying it again only spends airtime.
 
 ```
 filter loop on                  # off by default
-filter loop                     # status and drops
-filter stats loop               # drops, with the three packet types most affected
+filter loop                     # on or off
+filter stats loop               # drops, per packet type
 ```
 
 - Every flood type is judged, with a 2- or 3-byte path. 1-byte paths and direct-routed packets are never touched.

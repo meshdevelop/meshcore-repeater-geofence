@@ -519,7 +519,6 @@ TEST_F(PrefixFilterTest, ReportsSaveFailures) {
   EXPECT_EQ(filter.geo().prefixes().count(), 1);  // still in use until a reboot
   EXPECT_EQ(run(filter, broken, "filter geo on"), "> Geo: error could not save settings");
   EXPECT_EQ(run(filter, broken, "filter geo channel add #nl"), "> Geo: error could not save settings");
-  EXPECT_EQ(run(filter, broken, "filter loop on"), "> Loop: error could not save settings");
   EXPECT_EQ(run(filter, broken, "filter geo prefix clear"), "> Geo: error could not save settings");
 }
 
