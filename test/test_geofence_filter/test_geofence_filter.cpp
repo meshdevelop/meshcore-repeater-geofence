@@ -366,7 +366,7 @@ TEST_F(GeoFilterTest, ListedHashtagChannel) {
 TEST_F(GeoFilterTest, AllChannelsCommands) {
   EXPECT_EQ(run("filter geo channel add *"), "> Geo: channel * added");
   EXPECT_EQ(run("filter geo channel add *"), "> Geo: channel * already listed");
-  EXPECT_EQ(run("filter geo channel"), "> Geo: channels * (all group texts), kept: Public");
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels * (all group texts), Public");
   EXPECT_EQ(run("filter geo"), "> Geo: off no circle, list none, dropped 0 of 0, ch *");
   EXPECT_TRUE(filter.geo().allChannels());
   EXPECT_EQ(filter.geo().namedChannelCount(), 1);
@@ -374,7 +374,9 @@ TEST_F(GeoFilterTest, AllChannelsCommands) {
   Filter again{acl, clock};
   ASSERT_TRUE(again.load(&fs));
   EXPECT_TRUE(again.geo().allChannels());
-  EXPECT_EQ(run(again, "filter geo channel"), "> Geo: channels * (all group texts), kept: Public");
+  EXPECT_EQ(run(again, "filter geo channel"), "> Geo: channels * (all group texts), Public");
+  run(again, "filter geo channel add #test");
+  EXPECT_EQ(run(again, "filter geo channel"), "> Geo: channels * (all group texts), Public,#test");
   EXPECT_EQ(run("filter geo channel remove *"), "> Geo: channel * removed");
   EXPECT_EQ(run("filter geo channel"), "> Geo: channels Public");
   EXPECT_FALSE(filter.geo().allChannels());

@@ -277,8 +277,8 @@ class GeoFenceFilter {
   }
 
   // With * listed the status line shows just "*": the named channels then make no
-  // difference. `channel list` (named = true) also shows the names kept for
-  // when * is removed.
+  // difference. `channel list` (named = true) also lists the named channels,
+  // which apply again when * is removed.
   void formatChannels(char* reply, size_t size, bool named = false) const {
     bool cut = false, any = false;
     if (allChannels()) {
@@ -286,7 +286,7 @@ class GeoFenceFilter {
       if (!named) return;
       for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
         if (_prefs.channels[i][0] == '\0' || isAll(_prefs.channels[i])) continue;
-        append(reply, size, any ? "," : ", kept: ", &cut);
+        append(reply, size, any ? "," : ", ", &cut);
         append(reply, size, _prefs.channels[i], &cut);
         any = true;
       }

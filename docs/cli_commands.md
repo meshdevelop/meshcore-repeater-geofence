@@ -662,7 +662,7 @@ filter whitelist on
 **Parameters:**
 - `lat`, `lon`: the centre, decimal degrees.
 - `km`: the radius, `0.1`–`500`.
-- `*`: every group text, whatever its channel (private ones included); the named channels are kept but make no difference while `*` is listed.
+- `*`: every group text, whatever its channel (private ones included); the named channels stay in the list, but make no difference while `*` is there.
 - `url`: an `https://` base URL holding `version.txt` and `repeaters.bin`; default `https://meshdevelop.github.io/meshcore-repeater-locations`.
 - `hex`: a repeater's 3-byte prefix, 6 hex digits. `:2` marks a prefix that a repeater outside the circle shares on its first 2 bytes, `:3` on all 3. Ready-made lines for the Amsterdam circle: `load.txt` and `from-<crc>.txt` updates under `geo/amsterdam-15/` at https://meshdevelop.github.io/meshcore-repeater-locations/; for another circle, generate them with `scripts/geo_prefix_cmds.py`.
 
