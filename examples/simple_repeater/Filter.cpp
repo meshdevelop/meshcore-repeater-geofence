@@ -2196,10 +2196,14 @@ bool Filter::load(FILESYSTEM* fs) {
   if (!FilterStat::fieldLoaded(got, offsetof(FilterPrefs, snr_min), sizeof(_prefs.snr_min))) {
     _prefs.snr_min = FILTER_SNR_OFF;
   }
-  if (!FilterStat::fieldLoaded(got, offsetof(FilterPrefs, loop_check), sizeof(_prefs.loop_check))) {
+  // meshdevelop fork: a file that ends in the padding after snr_min has neither of
+  // the next two fields, though fieldLoaded() says so (see LegacyLoopPref.h)
+  const bool before_loop = got <= LegacyLoopPref::endOfLayout(offsetof(FilterPrefs, snr_min) + sizeof(_prefs.snr_min),
+                                                              alignof(FilterPrefs));
+  if (before_loop || !FilterStat::fieldLoaded(got, offsetof(FilterPrefs, loop_check), sizeof(_prefs.loop_check))) {
     _prefs.loop_check = legacy_loop;
   }
-  if (!FilterStat::fieldLoaded(got, offsetof(FilterPrefs, whitelist_enabled), sizeof(_prefs.whitelist_enabled))) {
+  if (before_loop || !FilterStat::fieldLoaded(got, offsetof(FilterPrefs, whitelist_enabled), sizeof(_prefs.whitelist_enabled))) {
     _prefs.whitelist_enabled = false;
   }
   if (!FilterStat::fieldLoaded(got, offsetof(FilterPrefs, whitelist_channels), sizeof(_prefs.whitelist_channels))) {

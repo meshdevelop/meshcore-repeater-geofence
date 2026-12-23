@@ -129,6 +129,8 @@ struct FilterPrefs {
   FlowGuardPrefs guard;                             // login sweep + dead target (FlowGuard.h), 8 bytes
 };
 static_assert(PAYLOAD_TYPE_COUNT == 12, "unscoped_hops initialiser lists one entry per payload type");
+// meshdevelop fork: load() works out the size of an older file from this alignment
+static_assert(alignof(FilterPrefs) == 4, "FilterPrefs alignment changed: older /filter_prefs files were padded to 4");
 
 class Filter {
   ClientACL *_acl;

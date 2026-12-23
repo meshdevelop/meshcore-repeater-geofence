@@ -1727,7 +1727,8 @@ counted before the check was turned off stay visible until `clear stats`.
 *meshdevelop fork:* builds up to `rmb-v1.19.0.6` had their own `filter loop`,
 with other replies (`> Loop: on, dropped 12`, `> Loop stats: ...`) and the
 setting in `/loop_prefs`. DMC's check replaced it; a repeater that had it on
-keeps it on after the update.
+keeps it on after the update. Not with `rmb-v1.19.0.7`, which lost the setting:
+check `filter loop` there, and use `filter loop on` if it is off.
 
 ### age
 

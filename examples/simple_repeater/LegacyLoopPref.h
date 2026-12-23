@@ -6,7 +6,14 @@
 // Filter::load() asks here only while /filter_prefs has no such field yet, so a
 // repeater that had the check on keeps it on. Nothing is written: the first
 // change of any filter setting stores the field, and this file is ignored.
+//
+// "No such field yet" needs care. /filter_prefs is the raw struct, and before the
+// loop field it ended with snr_min plus 3 padding bytes (2024 bytes in all).
+// loop_check and whitelist_enabled now sit in those padding bytes, so the file is
+// long enough to hold them without holding them. rmb-v1.19.0.7 got this wrong and
+// lost the setting. endOfLayout() gives the size of such an old file.
 
+#include <stddef.h>
 #include <string.h>
 
 #include <Arduino.h>
@@ -15,6 +22,11 @@
 #define LEGACY_LOOP_PREFS_FILE "/loop_prefs"
 
 namespace LegacyLoopPref {
+
+// sizeof a struct whose last field ends at `end`.
+constexpr size_t endOfLayout(size_t end, size_t align) {
+  return (end + align - 1) / align * align;
+}
 
 // "LOOP", version (1 or later), enabled.
 inline bool decode(const uint8_t* in, size_t len) {
