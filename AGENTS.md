@@ -7,6 +7,8 @@
 >   Propose first, then implement.
 > - `dmc-observer-dev` is an untouched copy of DMC's branch, used for syncing. Work happens on
 >   `feat/dmc-observer-dev-geofence`, branched from it (named after DMC's `<type>/<base>-<topic>` pattern).
+> - Before a release, add a `## v1.19.0.X` section to `RELEASE_NOTES.md`: the workflow puts it in the
+>   release notes.
 > - Fork builds carry `FORK_TAG=-rmb` and `DISABLE_PULL_OTA=1` (see `.github/workflows/rmb-build.yml`).
 
 Rules that are specific to this fork and are not visible from the code. Everything else — what

@@ -106,6 +106,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7   # for RELEASE_NOTES.md
       - uses: actions/download-artifact@v8
         with:
           pattern: firmware-heltec_v4_repeater_observer_mqtt  # SenseCAP withdrawn, see the top
@@ -122,14 +123,24 @@ jobs:
           else
             tag="rmb-${RELEASE_INPUT}"   # created here, on the commit this run built
           fi
-          gh release create "${tag}" out/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
-            --title "${tag} (Heltec V4 Observer; unofficial)" \
-            --notes-file - <<NOTES
+          # What changed: this version's section of RELEASE_NOTES.md, without its heading.
+          version="${tag#rmb-}"
+          awk -v h="## ${version}" '$0 == h {on=1; next} /^## / {on=0} on' RELEASE_NOTES.md > changes.md
+          if grep -q '[^[:space:]]' changes.md; then
+            { echo "## Changes in ${version}"; cat changes.md; } > notes.md
+          else
+            echo "::warning::RELEASE_NOTES.md has no section for ${version}; the release notes won't say what changed"
+            : > notes.md
+          fi
+          cat >> notes.md <<NOTES
           Unofficial build from ${GITHUB_SHA}.
 
           **Heltec V4 MQTT observer** (heltec_v4_repeater_observer_mqtt-*): geofence and loop check. Upload the plain .bin with \`start ota\`, or flash *-merged.bin at 0x0 by cable for a first install. Pull-OTA (\`ota update\`) is disabled in this build.
 
           **SenseCAP Solar repeater**: not included. The build is withdrawn while a failed first flash is investigated; do not flash the SenseCAP files from v1.19.0.5 or v1.19.0.6.
           NOTES
+          gh release create "${tag}" out/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "${tag} (Heltec V4 Observer; unofficial)" \
+            --notes-file notes.md
