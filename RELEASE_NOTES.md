@@ -4,6 +4,14 @@ What changed in each release of this fork, newest first. The "rmb build" workflo
 puts the section of the version it releases at the top of the release notes on
 GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
+## v1.19.0.10
+
+- **New: `ota check` and `ota update` work, and install the latest release of this fork.** The repeater downloads it over its own network connection, so you can also give the command over LoRa. It never updates by itself. A new release can take 10 minutes to show up.
+- **`ota branch prod` and `beta` both mean this fork's latest release,** and `poll` is not available. No channel leads to an official DMC build.
+- **Install this version with `start ota` once more:** older versions don't have `ota update`.
+
+Nothing else has changed since v1.19.0.9.
+
 ## v1.19.0.9
 
 DMC's changes up to 26 December 2026 merged in. The geofence itself has not changed.
