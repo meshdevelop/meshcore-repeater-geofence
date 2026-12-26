@@ -23,11 +23,13 @@
 #include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <esp_ota_ops.h>
 #include <esp_image_format.h>
 #include "OtaChannel.h"
 #include "OtaCheckPolicy.h"
+#include "OtaCheckTls.h"  // meshdevelop fork
 #include "OtaManifest.h"
 #include <atomic>
 
@@ -84,7 +86,7 @@ void ESP32Board::otaCheck(uint8_t channel, const char* current_ver, char reply[]
   portEXIT_CRITICAL(&ota_check_mux);
 
   // Core 0's idle task frees the finished worker's stack and TCB.
-  if (read.start && xTaskCreatePinnedToCore(ota_check_entry, "ota-check", 8192,
+  if (read.start && xTaskCreatePinnedToCore(ota_check_entry, "ota-check", OtaCheckTls::stackBytes(OtaCheckTls::kEnabled),
                                            nullptr, 1, nullptr, 0) != pdPASS) {
     strcpy(snapshot, "ERR: OTA task spawn failed");
     portENTER_CRITICAL(&ota_check_mux);
@@ -248,8 +250,8 @@ bool ESP32Board::otaFromManifest(const char* manifest_base, const char* current_
   // mesh-receive call chain (it overflows the loopTask canary). Run the work in a
   // dedicated task and block here until it finishes. The stack is freed when the
   // task exits; on a successful update the chip reboots inside it.
-  // `ota check` is plain HTTP, so it takes the smaller stack.
-  static const uint32_t kOtaCheckTaskStack = 8192;
+  // `ota check` is plain HTTP, so it takes the smaller stack (more with OTA_CHECK_HTTPS).
+  static const uint32_t kOtaCheckTaskStack = OtaCheckTls::stackBytes(OtaCheckTls::kEnabled);
   static const uint32_t kOtaUpdateTaskStack = 24576;
   NetworkLink& network = activeNetworkLink();
   network.lockSwitching();
@@ -301,7 +303,9 @@ bool ESP32Board::otaFromManifestImpl(const char* manifest_base, const char* curr
       rootca_crt_bundle_end > rootca_crt_bundle_start) {
     bundle_len = (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start);
   }
-  if (!dry_run && bundle_len == 0) {
+  // meshdevelop fork: with OTA_CHECK_HTTPS the check is HTTPS as well
+  const bool use_tls = !dry_run || OtaCheckTls::kEnabled;
+  if (use_tls && bundle_len == 0) {
     strcpy(reply, "ERR: no embedded cert bundle");
     return false;
   }
@@ -313,7 +317,21 @@ bool ESP32Board::otaFromManifestImpl(const char* manifest_base, const char* curr
   HTTPClient http;
   WiFiClientSecure mclient;  // only used for the HTTPS (update) path
 
-  if (dry_run) {
+  if (dry_run && use_tls) {   // the bridge is still up: don't take its memory
+    const size_t free_heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!OtaCheckTls::memoryOk(free_heap, largest)) {
+      snprintf(reply, 160, "ERR: low memory for update check (%uk/%uk), retry later",
+               (unsigned)(free_heap / 1024), (unsigned)(largest / 1024));
+      return false;
+    }
+  }
+  if (!OtaCheckTls::manifestUrl(manifest_base, OTA_VARIANT, use_tls, murl, sizeof(murl))) {
+    strcpy(reply, "ERR: manifest URL too long");
+    return false;
+  }
+
+  if (!use_tls) {
     // `ota check`: fetch over PLAIN HTTP. With no TLS handshake the fetch costs
     // negligible heap, so the check runs with the MQTT bridge UP even on no-PSRAM
     // — where the cert-bundle TLS verify would otherwise exhaust internal heap
@@ -321,11 +339,6 @@ bool ESP32Board::otaFromManifestImpl(const char* manifest_base, const char* curr
     // and the handshake + the bridge both fail). This only reads version info; the
     // firmware download below (ota update) is always TLS-verified. Requires the
     // manifest host to serve /v over HTTP (no forced HTTPS redirect).
-    if (strncmp(manifest_base, "https://", 8) == 0) {
-      snprintf(murl, sizeof(murl), "http://%s/%s.json", manifest_base + 8, OTA_VARIANT);
-    } else {
-      snprintf(murl, sizeof(murl), "%s/%s.json", manifest_base, OTA_VARIANT);
-    }
     if (!http.begin(murl)) {
       strcpy(reply, "ERR: manifest connect failed");
       return false;
@@ -339,7 +352,6 @@ bool ESP32Board::otaFromManifestImpl(const char* manifest_base, const char* curr
     mclient.setCACertBundle(rootca_crt_bundle_start);
 #endif
     mclient.setTimeout(15000);
-    snprintf(murl, sizeof(murl), "%s/%s.json", manifest_base, OTA_VARIANT);
     if (!http.begin(mclient, murl)) {
       strcpy(reply, "ERR: manifest connect failed");
       return false;

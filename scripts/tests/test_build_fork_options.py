@@ -1,4 +1,4 @@
-"""Check the fork options in build.sh: FORK_TAG and DISABLE_PULL_OTA."""
+"""Check the fork options in build.sh: FORK_TAG, FORK_OTA_URL and DISABLE_PULL_OTA."""
 import os
 from pathlib import Path
 import shutil
@@ -37,7 +37,7 @@ fi
             script.chmod(0o755)
         self.flags_log = self.root / "flags.log"
         self.variables = {key: value for key, value in os.environ.items()
-                          if key not in ("PLATFORMIO_BUILD_FLAGS", "FORK_TAG", "DISABLE_PULL_OTA")}
+                          if key not in ("PLATFORMIO_BUILD_FLAGS", "FORK_TAG", "FORK_OTA_URL", "DISABLE_PULL_OTA")}
         self.variables.update(PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                               BUILD_TEST_FLAGS_LOG=str(self.flags_log), FIRMWARE_VERSION="v1.19.0")
 
@@ -72,6 +72,30 @@ fi
 
     def test_disable_pull_ota_other_values_change_nothing(self):
         self.assertEqual(self.flags(DISABLE_PULL_OTA="0").count("-DOTA_MANIFEST_BASE"), 4)
+
+    def test_default_checks_over_plain_http(self):
+        self.assertNotIn("OTA_CHECK_HTTPS", self.flags())
+
+    def test_fork_ota_url_replaces_prod_and_beta_and_drops_poll(self):
+        for url in ("https://example.github.io/repo/ota", "https://example.github.io/repo/ota/"):
+            with self.subTest(url):
+                self.flags_log.unlink(missing_ok=True)
+                line = self.flags(FORK_OTA_URL=url)
+                for name in ("OTA_MANIFEST_BASE", "OTA_MANIFEST_BASE_STABLE", "OTA_MANIFEST_BASE_DEV"):
+                    self.assertEqual(line.count(f"-D{name}='\"https://example.github.io/repo/ota/v\"'"), 1, name)
+                self.assertNotIn("OTA_MANIFEST_BASE_POLL", line)   # the firmware refuses checks on that address
+                self.assertNotIn("ota.dutchmeshcore.nl", line)
+                self.assertIn("-DOTA_CHECK_HTTPS=1", line)
+
+    def test_disable_pull_ota_wins_from_fork_ota_url(self):
+        line = self.flags(FORK_OTA_URL="https://example.github.io/repo/ota", DISABLE_PULL_OTA="1")
+        self.assertNotIn("OTA_MANIFEST_BASE", line)
+
+    def test_fork_ota_url_must_be_https(self):
+        for url in ("http://example.org/ota", "https://example.org/o'ta"):
+            result = subprocess.run(["bash", "build.sh", "build-firmware", ENV], cwd=self.root,
+                                    env={**self.variables, "FORK_OTA_URL": url}, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0, url)
 
 
 if __name__ == "__main__":

@@ -295,6 +295,21 @@ build_firmware() {
   # DISABLE_PULL_OTA=1 (for forks): leave out every update-server URL, so `ota update`
   # answers "ERR: online OTA not supported on this build" and can never replace the build with an official one.
   # The manual `start ota` web upload keeps working.
+  #
+  # FORK_OTA_URL=https://... (for forks): prod and beta both point at the fork's own files,
+  # <url>/v/<env>.json, so `ota branch` can never lead to an official build either. The
+  # poll channel is left out: the firmware refuses every check on the poll address for
+  # an env not in poll-ota-variants.txt, so it must not equal ours. The check then goes
+  # over HTTPS too (src/helpers/OtaCheckTls.h). DISABLE_PULL_OTA wins.
+  if [ -n "${FORK_OTA_URL:-}" ]; then
+    if [[ ! "${FORK_OTA_URL}" =~ ^https://[A-Za-z0-9._/-]+$ ]]; then
+      echo "FORK_OTA_URL must be a plain https:// address, got '${FORK_OTA_URL}'" >&2
+      exit 1
+    fi
+    local fork_ota_base="${FORK_OTA_URL%/}/v"
+    PLATFORMIO_BUILD_FLAGS=$(printf '%s' "${PLATFORMIO_BUILD_FLAGS}" | sed -E "s# -DOTA_MANIFEST_BASE_POLL='\"[^\"]*\"'##; s#(-DOTA_MANIFEST_BASE(_STABLE|_DEV)?=)'\"[^\"]*\"'#\\1'\"${fork_ota_base}\"'#g")
+    export PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS} -DOTA_CHECK_HTTPS=1"
+  fi
   if [ "${DISABLE_PULL_OTA:-}" = "1" ]; then
     local ota_base_flag=" -DOTA_MANIFEST_BASE(_STABLE|_DEV|_POLL)?='\"[^\"]*\"'"
     PLATFORMIO_BUILD_FLAGS=$(printf '%s' "${PLATFORMIO_BUILD_FLAGS}" | sed -E "s/${ota_base_flag}//g")
