@@ -14,6 +14,9 @@ The filter can selectively block forwarded packets based on:
 * Blocked path prefixes (isolate one upstream repeater)
 * Full public key of an advert's origin or a login's sender (block or throttle
   one node)
+* Channel floods whose first hops are all on a list of made-up hops
+* Airtime: channel traffic and adverts from a neighbour that used up its hourly
+  airtime
 * Minimum path hash size
 * Looped floods (the same repeater twice in the path)
 * Name of a group channel (block list), or a channel whitelist that relays
@@ -54,6 +57,8 @@ which leaves these out:
 | Allow exceptions | `filter allow ...` | `allow` |
 | First hops only | `filter path first ...` (the 16-prefix path list stays) | the `First` line of `path` |
 | Full-key rules | `filter key ...` | `key` |
+| Made-up hops | `filter forged ...` | `forged` |
+| Airtime per neighbour | `filter air ...` | `air gate` |
 
 Everything else stays: hops, rate (with soft cutoff), snr, message age, advert
 window, path, loop, hash, channel block list, sender and text rules, malformed,
@@ -124,6 +129,14 @@ effect, so a file moved between boards loses nothing.
 | `filter key list [from]` | Full-key rules (a long list in pages) |
 | `filter key add <hex> [secs]` / `filter key remove <hex>` | Block (`secs` 0 or left out) or throttle a node by its public key prefix, 8-16 hex digits (see [Full-Key Rules](#full-key-rules)) |
 | `filter key clear` | Remove every full-key rule |
+| `filter forged list [from]` | The list of made-up hops (a long list in pages) |
+| `filter forged add <hash,...>` / `filter forged remove <hash,...>` | Add or remove 2- or 3-byte hop hashes, comma separated (see [Made-Up Hops](#made-up-hops)) |
+| `filter forged clear` | Empty the list |
+| `filter forged run <2-8>` | How many hops from the start must all be listed (default 3) |
+| `filter air` | Airtime per neighbour over the past hour, busiest first (see [Airtime per Neighbour](#airtime-per-neighbour)) |
+| `filter air gate <on\|off>` | Stop relaying channel traffic and adverts from a neighbour at the limit (default off) |
+| `filter air limit <1-100\|auto>` | The limit, in percent of an hour (default `auto`: the legal one) |
+| `filter air clear` | Forget every neighbour's airtime |
 | `filter sender list` | Sender rules, in evaluation order |
 | `filter sender add <name> [secs] [prob]` | Block, throttle or dose a sender (see [Sender and text rules](#sender-and-text-rules)) |
 | `filter sender remove <name>` | Remove a sender rule |
@@ -156,8 +169,8 @@ filter help limits
 
 | Group | Settings | Stats topics |
 | ----- | -------- | ------------ |
-| `limits` | hops (incl. `hops unscoped`), rate, snr, age, advert (incl. `advert time`), multipart, flow (incl. `flow sweep`, `flow dead`) | hops, rate, snr, age, advert, unscoped, multipart, flow, sweep, dead |
-| `route` | path, loop, hash, key | path, loop, hash, key |
+| `limits` | hops (incl. `hops unscoped`), rate, snr, age, advert (incl. `advert time`), multipart, flow (incl. `flow sweep`, `flow dead`), air | hops, rate, snr, age, advert, unscoped, multipart, flow, sweep, dead |
+| `route` | path, loop, hash, key, forged | path, loop, hash, key, forged |
 | `channels` | channel, whitelist, watch | channel, whitelist |
 | `content` | sender, text, allow, malformed | sender, text, allow, malformed |
 
@@ -961,6 +974,126 @@ Drops per rule are reported by `filter stats key`.
 
 ---
 
+# Made-Up Hops
+
+A sender writes the start of its own path, so spam can carry hops it never took.
+One generator behind most spam on the Dutch channels puts 3 to 6 made-up hops in
+front, all from one fixed list of real repeater hashes. One such hop says
+nothing; several in a row do. `filter forged` drops a channel flood (GRP_TXT or
+GRP_DATA) when the **first 3 hops are all on your list**, in any order:
+
+```text
+filter forged add 011e,01c8,0490
+> Filter: forged added 3, already listed 0, total 3/128
+filter forged list
+011E,01C8,0490
+filter forged remove 01c8
+> Filter: forged removed 1, not listed 0, total 2/128
+filter forged clear
+> Filter: forged list cleared
+```
+
+* A hash is 4 or 6 hex digits (2 or 3 bytes); up to **128** fit. Separate them
+  with commas, **without spaces**. One bad hash, or more than fit, and the whole
+  command changes nothing.
+* The list is empty, and the rule inactive, until you fill it.
+* A hop is only compared with entries of its own width: `011E` never matches the
+  3-byte hop `011E8D`. Paths with 1-byte hops never match.
+* `filter forged run <2-8>` sets how many hops from the start must be listed
+  (default 3). A path shorter than that is relayed.
+* Adverts, direct messages, logins and every other type are left alone, and so are
+  direct-routed packets.
+* Nothing is decrypted, so it also works on channels this repeater has no key for.
+  For the same reason `filter allow` cannot make an exception to it.
+* A long list is read in pages: a reply ending in `more: <n>` goes on with
+  `filter forged list <n>`.
+
+This differs from [`filter path`](#blocked-path-prefixes), which drops a flood of
+any type when any **one** hop matches. Do not put this list there: these are real
+repeaters, and everything passing through them would be dropped.
+
+## List for the Dutch spam generator
+
+Measured on 2026-12-25 against 30 days of channel messages from the EU analyzer,
+this list catches about 40,800 messages:
+
+```text
+filter forged add 011e,01c8,0490,055f,0990,0c1e,1113,133e,238f,2519,3131,38c9,4747,47dd,54b7,5531,57ba,5a1c
+filter forged add 64d4,66c2,6767,6a61,7167,77a8,79e9,7d01,7e57,8364,8888,89e4,8b47,94f0,9633,985d,9a31,a299
+filter forged add a303,ad3f,b133,b464,b4f5,bf0c,cce5,d2af,d2de,ded4,e280,f0cb,f1e4,f4cd,f6c1,fb74
+```
+
+The generator also uses `6ed2` and `9df4`. They are left out on purpose: real
+2-byte routes in Noord-Holland start `6ED2,F1E4,5531` and `9DF4,66C2,7167`, and
+with them listed about 22 genuine messages were caught. Without them 1 was, and
+89% of the spam still is.
+
+**These are real repeaters.** A sender whose traffic really starts at three of
+them in a row, with 2-byte hops, is dropped too. Try the list with
+`filter dryrun on` first (this holds for the whole filter: no rule drops anything
+meanwhile), and remove the hashes real routes near you start with. The generator
+can change its list at any time; then this one stops working and needs replacing.
+
+Drops are reported by `filter stats forged`.
+
+---
+
+# Airtime per Neighbour
+
+The repeater adds up how long each neighbour has been transmitting over the past
+hour. The last hop of a flood's path is the repeater it was just heard from, so
+every copy received counts for that hop, duplicates and dropped packets included.
+
+```text
+filter air
+> Air: limit 10%, gate off
+A1B2 11.4% over, C3D4 4.1%, 0E1F 0.6%
+```
+
+With the gate on, a neighbour that reaches the limit is cut off: channel messages
+(GRP_TXT), channel data (GRP_DATA) and adverts that come in through it are no
+longer relayed, until enough of its airtime is over an hour old.
+
+```text
+filter air gate on
+> Filter: air gate on
+filter air limit
+> Filter: air limit auto (10%)
+```
+
+* The gate is **off** by default. The meter always runs, also with `filter off`.
+* `auto` is the legal duty cycle of the tuned frequency: 10% (360 seconds an hour)
+  on 869.4-869.65 MHz. Outside 863-870 MHz there is none, and the gate does
+  nothing until you set a limit: `filter air limit <1-100>`.
+* Direct messages, logins and their replies, direct-routed packets and channels on
+  an active whitelist still pass.
+* A neighbour that keeps sending stays blocked: what is dropped is metered too.
+* Neighbours are told apart by the first 2 bytes of their hash. Floods with 1-byte
+  hops, or without a hop yet, are neither metered nor gated.
+* The 32 busiest neighbours are kept, in RAM: after a reboot, or
+  `filter air clear`, counting starts at zero.
+* Time expires in steps of 5 minutes, so the window is 55 to 60 minutes.
+* On a repeater with a second radio preset, only the home preset is metered.
+
+**Before you turn the gate on:**
+
+* **A dropped message is gone.** A copy of it arriving through another neighbour
+  counts as a duplicate and is not relayed either.
+* **It hits busy repeaters, not only bad ones.** A well-placed repeater mostly
+  sends other people's traffic. Look at `filter air` for a few days first, or use
+  `filter dryrun on` (which holds for the whole filter).
+* **Hops can be made up.** Someone in direct range can end a path with another
+  repeater's hash and use up its airtime here. Channel floods made up entirely of
+  hops on the [`filter forged`](#made-up-hops) list are not counted, so fill that
+  list; other made-up hops are.
+* **It is an indication, not proof.** Packets that name no sender are missed, and
+  the EU rules allow other techniques instead of a duty cycle.
+
+Drops are reported by `filter stats air gate`; `filter stats air` is still the
+airtime saved by the whole filter.
+
+---
+
 # Sender and Text Rules
 
 Group texts decrypt to `SenderName: message text`. A sender rule matches the
@@ -1760,6 +1893,24 @@ A1B2: 412, C3: 0
   First 2 hops: relayed 87 with a match further on
 ```
 
+### forged
+
+```text
+filter stats forged
+> Forged: 52 hashes, run 3, dropped 17
+```
+
+With nothing listed the reply is `> Filter: forged list empty, inactive`.
+
+### air gate
+
+```text
+filter stats air gate
+> Air gate: on, limit 10%, dropped 17, over limit 2: A1B2, C3D4
+```
+
+The neighbours over the limit right now are listed with the gate off too.
+
 ### sender and text
 
 ```text
@@ -1894,7 +2045,7 @@ counter set plus the per-type configuration is sent uncut.
 
 The message carries: an identity envelope (`origin`, `origin_id`, `timestamp`,
 `uptime_secs`, `boot_id`, `enabled`, `dryrun`); `totals` per reason (`hops`,
-`rate`, `channel`, `hash`, `malformed`, `advert`, `path`, `sender`, `text`, `age`, `snr`, `allow`, `loop`, `whitelist`, `unscoped`, `multipart`, `advert_time`, `flow`, `key`, `sweep`, `dead`); `air_ms`, the
+`rate`, `channel`, `hash`, `malformed`, `advert`, `path`, `sender`, `text`, `age`, `snr`, `allow`, `loop`, `whitelist`, `unscoped`, `multipart`, `advert_time`, `flow`, `key`, `sweep`, `dead`, `forged`, `air_gate`); `air_ms`, the
 estimated time-on-air the drops saved; per-type `hops` and `rate` drops
 (non-zero types only); the `hash` size split and top blocked types;
 `malformed` reasons; per-channel `channels`; the worst `top_sources`; the
@@ -1909,10 +2060,10 @@ blocks with the state of those repeater features; and the state of the
 [un-scoped hop limits](#un-scoped-hop-limits), [multipart check](#multipart-check),
 [advert timestamp check](#advert-timestamp-check), [per-flow limits](#per-flow-limits) with the
 [login sweep](#login-sweep) and [dead-target hold](#dead-targets), the
-[daily limit for unlisted channels](#daily-limit-for-unlisted-channels), `filter path first`
-and the [full-key rules](#full-key-rules)
+[daily limit for unlisted channels](#daily-limit-for-unlisted-channels), `filter path first`,
+the [made-up hops](#made-up-hops), the [airtime gate](#airtime-per-neighbour) and the [full-key rules](#full-key-rules)
 (`loop`, `whitelist` with `whitelist.limit`, `unscoped`, `multipart`, `advert.time`, `flow` with
-`flow.sweep` and `flow.dead`, `path_first`, `keys`).
+`flow.sweep` and `flow.dead`, `path_first`, `forged`, `air_gate`, `keys`).
 
 ### dryrun, advert, age, paths, air_ms
 
@@ -2010,7 +2161,7 @@ The current state of the [battery gate](cli_commands.md#battery-gate-repeater-on
 | `suspends` | Times relaying was suspended. Cumulative; reset by `clear stats` and on reboot. |
 | `held` | Packets not relayed while suspended. Cumulative, saturating; reset by `clear stats` and on reboot. |
 
-### loop, whitelist, unscoped, multipart, advert.time, flow, path_first, keys
+### loop, whitelist, unscoped, multipart, advert.time, flow, path_first, forged, air_gate, keys
 
 State and drops of the rules added after the first release of the topic. Every
 block is always present (read `enabled` first; `unscoped` has none and its lists
@@ -2019,7 +2170,7 @@ is set, and each rule's drop total is in `totals` next to the older rules. Setti
 
 ```json
 "totals": { "loop": 30, "whitelist": 44, "unscoped": 9, "multipart": 0, "advert_time": 15, "flow": 307,
-            "key": 12, "sweep": 3, "dead": 41 },
+            "key": 12, "sweep": 3, "dead": 41, "forged": 17, "air_gate": 8 },
 "loop": { "enabled": true, "types": { "02": 20, "05": 10 } },
 "whitelist": { "enabled": true, "channels": 3,
                "limit": { "per_day": 20, "hour": 0, "passed": 61, "over": 44, "checks": 2, "blocked": 1 } },
@@ -2037,6 +2188,8 @@ is set, and each rule's drop total is in `totals` next to the older rules. Setti
           "sweep": { "targets": 3, "mins": 60, "drops": 3, "tracked": 2 },
           "dead": { "requests": 5, "mins": 10, "drops": 41, "revived": 2, "tracked": 9, "held": 1 } },
 "path_first": { "hops": 1, "later": 6 },
+"forged": { "listed": 52, "run": 3 },
+"air_gate": { "enabled": true, "limit": 10, "over": 1 },
 "keys": [ { "prefix": "A1B2C3D4", "secs": 0, "drops": 9 },
           { "prefix": "0102030405060708", "secs": 30, "drops": 3 } ]
 ```
@@ -2063,9 +2216,11 @@ is set, and each rule's drop total is in `totals` next to the older rules. Setti
 | `totals.dead` / `flow.dead` | Requests dropped by the [dead-target hold](#dead-targets). `requests` is the unanswered count that starts a hold (`0` = off), `mins` the hold period, `revived` the held flows a reply brought back, `tracked` the flows watched and `held` those held now. |
 | `whitelist.limit` | The [daily limit for unlisted channels](#daily-limit-for-unlisted-channels): `per_day` group packets per hash byte (`0` = off), `hour` of the UTC check, `passed` relayed within the budget, `over` dropped as over budget or blocked, `checks` daily checks since boot, `blocked` hash bytes blocked now. The `over` packets are also in `totals.whitelist`. |
 | `path_first` | `filter path first`: `hops` is how many hops from the origin a blocked prefix counts on (`0` = any hop), `later` the packets relayed because the prefix only sits further on. Drops stay in `totals.path`. |
+| `totals.forged` / `forged` | Channel floods dropped because they start with [made-up hops](#made-up-hops). `listed` is the number of hashes on the list (`0` = inactive), `run` how many hops from the start must all be listed. The hashes themselves are not published. |
+| `totals.air_gate` / `air_gate` | Channel traffic and adverts dropped by the [airtime gate](#airtime-per-neighbour). `limit` is in percent of an hour, `null` when the frequency has no legal limit and none is set (nothing is dropped then); `over` is the number of neighbours at the limit now, counted with the gate off too. |
 | `totals.key` / `keys[]` | Packets dropped by the [full-key rules](#full-key-rules), in total and per rule in slot order: `prefix` (upper-case hex, 8 to 16 digits), `secs` (`0` = block, else one packet per `secs`) and `drops`. `keys` is omitted when no rule is set. |
 
-The message is at most about 10.1 KB with every counter at its maximum and every
+The message is at most about 10.2 KB with every counter at its maximum and every
 list full (the bridge buffer is 12 KB; a test asserts a 1 KB margin), so it is
 always sent whole.
 
@@ -2202,6 +2357,13 @@ like the CLI counters. Integer 0/1 values are flags. Values are refreshed every 
 | `.52` | Integer | dead-target hold period (minutes) |
 | `.53` / `.54` | Counter32 | dead-target drops / held flows a reply revived |
 | `.55` / `.56` | Integer | dead-target flows tracked now / held now |
+| `.57` | Integer | hashes on the made-up hops list (`0` = inactive) |
+| `.58` | Integer | hops from the start that must all be listed |
+| `.59` | Counter32 | made-up hops drops |
+| `.60` | Integer | airtime gate on |
+| `.61` | Integer | airtime limit in tenths of a percent of an hour (`100` = 10%, `0` = no limit) |
+| `.62` | Counter32 | airtime gate drops |
+| `.63` | Integer | neighbours at the airtime limit now |
 
 The battery gate has its own group, `.11.x.0` (see
 [Battery gate](cli_commands.md#battery-gate-repeater-only)).
@@ -2228,6 +2390,8 @@ The following settings persist across reboots:
 * Dry-run
 * Advert window (hours)
 * Blocked path prefixes and `filter path first`
+* The list of made-up hops and its run
+* The airtime gate and its limit
 * Sender rules, text rules, allow exceptions and the watch list (including private channel keys)
 * Minimum SNR
 * Message age limit
@@ -2341,6 +2505,8 @@ Nothing is dropped while dry-run is on; the counters show what *would* be.
 * Malformed message validation only applies to `GRP_TXT` packets.
 * Rate limits are applied per packet type, not per sender. The advert window (per origin) and the per-flow limits (per conversation) are the exceptions.
 * Path prefixes are matched against one path entry at a time; a prefix longer than a 2- or 3-byte hash matches an entry equal to its first bytes, and is never cut down to a 1-byte entry.
+* The made-up hops rule only drops channel floods (`GRP_TXT`, `GRP_DATA`), and only compares hops with list entries of the same width.
+* The airtime gate only drops channel traffic and adverts, and only knows the neighbour a packet was heard from, not who wrote it.
 * Sender and text rules read only Public and watched channels (`#name` or private), only plain group texts, and match names as text, not verified identities.
 * The minimum SNR applies to every relayed flood; direct-routed and priority packets bypass it.
 * The loop check only reads paths with 2- or 3-byte hashes; floods with 1-byte hashes are never dropped by it.
@@ -2357,6 +2523,11 @@ Nothing is dropped while dry-run is on; the counters show what *would* be.
 | Reply | Cause |
 | ----- | ----- |
 | `> Filter: command error` | Unrecognised subcommand |
+| `> Filter: error forged hash is 4 or 6 hex digits, comma separated` | A bad hash in `filter forged add` or `remove`; nothing was changed |
+| `> Filter: error forged list is full (<n>/128), nothing added` | The hashes do not all fit |
+| `> Filter: error air limit is auto or 1-100` | `filter air limit` outside `1`-`100`, or not a number |
+| `> Filter: air gate on, but this frequency has no limit: ...` | The gate is on, but `auto` knows no legal limit here: it drops nothing until you set one |
+| `> Filter: error forged run is 2-8` | `filter forged run` outside `2`-`8`, or not a number |
 | `> Filter: error <type> range is 0-11` | Packet type outside `00`–`11`, or not a number |
 | `> Filter: error <max_hops> range is 0-64` | Hop limit outside `0`–`64`, or not a number |
 | `> Filter: error <limit> and <soft> range is 0-65535` | Rate limit or soft cutoff out of range, or not a number |

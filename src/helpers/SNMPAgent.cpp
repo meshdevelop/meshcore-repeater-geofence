@@ -5,12 +5,12 @@
 #include <esp_heap_caps.h>
 #include <climits>
 #include <cmath>
+#include <new>
 
 #define SNMP_PORT 161
 
 MeshSNMPAgent::MeshSNMPAgent()
-  : _snmp("public"),
-    _running(false),
+  : _running(false),
     _repeater_groups(false),
     _uptime_secs(0),
     _battery_mv(0),
@@ -58,6 +58,13 @@ MeshSNMPAgent::MeshSNMPAgent()
     _filter_dead_revived(0),
     _filter_dead_tracked(0),
     _filter_dead_held(0),
+    _filter_forged_listed(0),
+    _filter_forged_run(0),
+    _filter_forged(0),
+    _filter_air_gate_enabled(0),
+    _filter_air_gate_limit(0),
+    _filter_air_gate(0),
+    _filter_air_gate_over(0),
     _bat_gate_enabled(0), _bat_gate_suspended(0), _bat_gate_mv(0), _bat_gate_cut_mv(0),
     _bat_gate_resume_mv(0), _bat_gate_suspends(0), _bat_gate_held(0),
     _neighbour_count(0)
@@ -67,12 +74,17 @@ MeshSNMPAgent::MeshSNMPAgent()
   _reset_reason_text[0] = '\0';
 }
 
+MeshSNMPAgent::~MeshSNMPAgent() {
+  if (_running) _snmp.~SNMPAgent();
+}
+
 void MeshSNMPAgent::begin(const char* community) {
   if (_running) return;
 
-  _snmp = SNMPAgent(community);
-  _snmp.setUDP(&_udp);
-  _snmp.begin();
+  // Global initialization is complete here. Register the final object, not
+  // a temporary whose address the SNMP library would keep after assignment.
+  new (&_snmp) SNMPAgent(community);
+  _snmp.setUDP(&_udp);  // SNMP_Agent starts the listener in setUDP().
 
   // System group (.1.x.0)
   _snmp.addIntegerHandler(MESHCORE_OID_BASE ".1.1.0", &_uptime_secs);
@@ -184,6 +196,13 @@ void MeshSNMPAgent::begin(const char* community) {
     _snmp.addCounter32Handler(MESHCORE_OID_BASE ".7.54.0", &_filter_dead_revived);
     _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.55.0", &_filter_dead_tracked);
     _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.56.0", &_filter_dead_held);
+    _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.57.0", &_filter_forged_listed);
+    _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.58.0", &_filter_forged_run);
+    _snmp.addCounter32Handler(MESHCORE_OID_BASE ".7.59.0", &_filter_forged);
+    _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.60.0", &_filter_air_gate_enabled);
+    _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.61.0", &_filter_air_gate_limit);
+    _snmp.addCounter32Handler(MESHCORE_OID_BASE ".7.62.0", &_filter_air_gate);
+    _snmp.addIntegerHandler(MESHCORE_OID_BASE ".7.63.0", &_filter_air_gate_over);
 
     // Battery gate group (.11.x.0). .9 and .10 are companion-only.
     _snmp.addIntegerHandler(MESHCORE_OID_BASE ".11.1.0", &_bat_gate_enabled);
@@ -341,6 +360,13 @@ void MeshSNMPAgent::updateFilterStats(const SNMPFilterTotals& t) {
   _filter_dead_revived = t.dead_revived;
   _filter_dead_tracked = t.dead_tracked;
   _filter_dead_held = t.dead_held;
+  _filter_forged_listed = t.forged_listed;
+  _filter_forged_run = t.forged_run;
+  _filter_forged = t.forged;
+  _filter_air_gate_enabled = t.air_gate_enabled ? 1 : 0;
+  _filter_air_gate_limit = t.air_gate_limit;
+  _filter_air_gate = t.air_gate;
+  _filter_air_gate_over = t.air_gate_over;
 }
 
 void MeshSNMPAgent::setNodeName(const char* name) {
