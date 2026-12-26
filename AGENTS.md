@@ -9,7 +9,8 @@
 >   `feat/dmc-observer-dev-geofence`, branched from it (named after DMC's `<type>/<base>-<topic>` pattern).
 > - Before a release, add a `## v1.19.0.X` section to `RELEASE_NOTES.md`: the workflow puts it in the
 >   release notes.
-> - Fork builds carry `FORK_TAG=-rmb` and `DISABLE_PULL_OTA=1` (see `.github/workflows/rmb-build.yml`).
+> - Fork builds carry `FORK_TAG=-rmb` and `FORK_OTA_URL` (see `.github/workflows/rmb-build.yml`): `ota update`
+>   installs this fork's latest release from GitHub Pages. Never let it point at DMC's server.
 
 Rules that are specific to this fork and are not visible from the code. Everything else — what
 MeshCore is, how to install PlatformIO, the board matrix, the packet format — is in `README.md` and

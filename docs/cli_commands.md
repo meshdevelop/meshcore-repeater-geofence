@@ -129,6 +129,8 @@ Lets a repeater without GPS, NTP or a battery-backed clock set its clock from th
 - `ota branch poll`: select the polling channel on supported repeater builds.
 - `ota branch default`: follow the channel this build came from.
 
+**meshdevelop fork** (Heltec V4 repeater observer, from `v1.19.0.10`): `ota check` and `ota update` look at the latest release of this fork, on GitHub Pages. `prod` and `beta` both mean that release, and `poll` is not available, so no channel leads to an official DMC build. The check uses HTTPS and needs about 56 KB of free memory; with less it answers `ERR: low memory for update check (<free>k/<largest block>k), retry later`. A new release can take 10 minutes to show up.
+
 See [MQTT_IMPLEMENTATION.md](../MQTT_IMPLEMENTATION.md#firmware-updates-ota) for replies and channel-switch rules.
 
 ---

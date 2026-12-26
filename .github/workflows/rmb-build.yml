@@ -2,8 +2,8 @@ name: rmb build (Heltec V4 Observer, SenseCAP Solar repeater)
 
 # Fork workflow for meshdevelop/meshcore-repeater-geofence. Builds the Heltec V4
 # repeater observer (geofence + loop check) and the SenseCAP Solar repeater (nRF52:
-# geofence prefix list + loop check), tagged -rmb and with pull-OTA left out, so `ota update`
-# can't replace them with an official DMC build. A release rmb-v<version> (e.g. rmb-v1.19.0.1)
+# geofence prefix list + loop check), tagged -rmb. `ota update` on the Heltec V4 gets the
+# latest release of this fork from GitHub Pages (FORK_OTA_URL), never an official DMC build. A release rmb-v<version> (e.g. rmb-v1.19.0.1)
 # with the firmware files is published for a pushed tag rmb-v<version>, or by
 # "Run workflow" with `release` filled in: then Actions creates the tag itself, on
 # the commit the run builds.
@@ -30,6 +30,10 @@ permissions:
 env:
   # DMC release this branch is based on; used when the run is not for a tag.
   BASE_VERSION: v1.19.0
+  # Where `ota update` looks; the `ota` job publishes each release there.
+  # Repository settings: Pages > Source "GitHub Actions", and Environments > github-pages
+  # must allow this branch to deploy.
+  FORK_OTA_URL: https://meshdevelop.github.io/meshcore-repeater-geofence/ota
 
 jobs:
   test:
@@ -80,13 +84,21 @@ jobs:
       - name: Build firmware
         env:
           FORK_TAG: -rmb
-          DISABLE_PULL_OTA: "1"
           # ESP32 only: its -UCFG_DEBUG breaks the nRF52 framework (rtos.cpp needs CFG_DEBUG);
           # the SenseCAP variant has its debug flags commented out anyway.
           DISABLE_DEBUG: ${{ matrix.env == 'heltec_v4_repeater_observer_mqtt' && '1' || '' }}
         run: |
           bash build.sh build-firmware "$BUILD_ENV"
           ls -l out/
+
+      # On every run, so a problem shows before a release: does the firmware look at our
+      # address only, and does its manifest fit?
+      - name: Make the ota update files
+        if: matrix.env == 'heltec_v4_repeater_observer_mqtt'
+        run: |
+          python3 scripts/make_ota_site.py --out out --env "$BUILD_ENV" --version "$FIRMWARE_VERSION" \
+            --base-url "$FORK_OTA_URL" --site site
+          cp -r site/ota out/ota
 
       # SenseCAP withdrawn (see the top): compiled, but its files are not kept.
       - uses: actions/upload-artifact@v7
@@ -97,6 +109,7 @@ jobs:
             out/*.bin
             out/*.uf2
             out/*.zip
+            out/ota/
           if-no-files-found: error
 
   release:
@@ -135,12 +148,41 @@ jobs:
           cat >> notes.md <<NOTES
           Unofficial build from ${GITHUB_SHA}.
 
-          **Heltec V4 MQTT observer** (heltec_v4_repeater_observer_mqtt-*): geofence and loop check. Upload the plain .bin with \`start ota\`, or flash *-merged.bin at 0x0 by cable for a first install. Pull-OTA (\`ota update\`) is disabled in this build.
+          **Heltec V4 MQTT observer** (heltec_v4_repeater_observer_mqtt-*): geofence and loop check. From v1.19.0.10 on, \`ota update\` installs the latest release of this fork. From an older version, upload the plain .bin with \`start ota\`. For a first install, flash *-merged.bin at 0x0 by cable.
 
           **SenseCAP Solar repeater**: not included. The build is withdrawn while a failed first flash is investigated; do not flash the SenseCAP files from v1.19.0.5 or v1.19.0.6.
           NOTES
-          gh release create "${tag}" out/* \
+          gh release create "${tag}" out/*.bin \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
             --title "${tag} (Heltec V4 Observer; unofficial)" \
             --notes-file notes.md
+
+  # `ota update` files on GitHub Pages: the latest release only, it replaces the previous
+  # one. After the release, so a problem here doesn't stop it; re-run this job if it fails.
+  ota:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-heltec_v4_repeater_observer_mqtt
+          merge-multiple: true
+          path: out
+      - name: Collect the files
+        run: |
+          mkdir site
+          mv out/ota site/ota
+          echo "Firmware files for <code>ota update</code>. See the <a href=\"https://github.com/${GITHUB_REPOSITORY}/releases\">releases</a>." > site/index.html
+          find site -type f
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5
