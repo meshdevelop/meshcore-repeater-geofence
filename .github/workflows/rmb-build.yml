@@ -30,10 +30,6 @@ permissions:
 env:
   # DMC release this branch is based on; used when the run is not for a tag.
   BASE_VERSION: v1.19.0
-  # Where `ota update` looks; the `ota` job publishes each release there.
-  # Repository settings: Pages > Source "GitHub Actions", and Environments > github-pages
-  # must allow this branch to deploy.
-  FORK_OTA_URL: https://meshdevelop.github.io/meshcore-repeater-geofence/ota
 
 jobs:
   test:
@@ -59,6 +55,10 @@ jobs:
         env: [heltec_v4_repeater_observer_mqtt, SenseCap_Solar_repeater]
     env:
       BUILD_ENV: ${{ matrix.env }}
+      # Where `ota update` looks; the `ota` job publishes each release there.
+      # Repository settings: Pages > Source "GitHub Actions", and Environments > github-pages
+      # must allow this branch to deploy.
+      FORK_OTA_URL: https://meshdevelop.github.io/meshcore-repeater-geofence/ota
     steps:
       - uses: actions/checkout@v7
 
