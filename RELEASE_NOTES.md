@@ -4,6 +4,19 @@ What changed in each release of this fork, newest first. The "rmb build" workflo
 puts the section of the version it releases at the top of the release notes on
 GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
+## v1.19.0.9
+
+DMC's changes up to 26 December 2026 merged in. The geofence itself has not changed.
+
+- **New: `filter forged`** drops channel messages whose first hops are all on a list of made-up hops. The list is empty, so the rule does nothing until you fill it. `docs/packet_filter_reference.md` has a list for the generator behind most spam on the Dutch channels. These are hashes of real repeaters, so try it with `filter dryrun on` first. The rule runs before the geofence: what it drops is no longer in the geofence's count.
+- **New: `filter air`** shows how much airtime each neighbour used in the past hour. `filter air gate on` (off by default) stops relaying channel messages and adverts from a neighbour at the limit. It also hits busy repeaters that do nothing wrong, so look at the numbers first.
+- **Fixed:** overlong commands and malformed radio packets could read or write outside their memory.
+- **Fixed:** `set mqttN.extras` answered OK, but went back to the default at every save. If you changed it before, check it with `get mqttN.extras`.
+- **Fixed:** group data on a blocked channel no longer uses up the rate limit that allowed channels share.
+- **Changed:** the repeater's name on your network is now `meshcore-<name>-<6 characters of its key>`, also on Wi-Fi.
+- **Changed:** `ping` and `ota check` over LoRa answer with the result instead of "started".
+- **MQTT:** the `filter` message has two extra blocks, `forged` and `air_gate`. The `config` topic is on by default for new installs only; an update keeps your setting.
+
 ## v1.19.0.8
 
 - **Fixed:** the loop check setting was lost when updating from v1.19.0.6 or older. It now stays on. If you installed v1.19.0.7, check `filter loop`, and use `filter loop on` if it is off.
