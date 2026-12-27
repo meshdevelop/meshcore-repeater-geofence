@@ -12,6 +12,8 @@
 #include <esp_system.h>
 #include <esp_heap_caps.h>
 #include <SHA256.h>
+#include <atomic>
+#include <new>
 
 #include <helpers/CommonCLI.h>
 #include <helpers/NetworkLink.h>
@@ -19,52 +21,27 @@
 #include <helpers/MQTTNeighborsPolicy.h>
 #include <helpers/MQTTPresets.h>
 #include <helpers/WebConfigKeys.h>
+#include <helpers/WebConfigRequest.h>
 #include <helpers/WifiPowerSavePolicy.h>
 #include <helpers/bridges/MQTTBridge.h>
 
+#include "EntropyGuard.h"
 #include "HttpPort80Lease.h"
 
-#include "WebConfigHtml.h"
+#ifdef DMC_WEBUI_LITE   // set by scripts/generate_webconfig_html.py on 4 MB flash
+#include "WebConfigHtmlLite.h"
+#else
+#include "WebConfigHtmlFull.h"
+#endif
 
 // Placeholder sent instead of stored secrets; POSTs carrying it are dropped
 // so an untouched password field never overwrites the stored value.
 static const char SECRET_SENTINEL[] = "********";
 
-// P4 keeps its SAR ADC entropy source enabled at application startup.
-#ifndef CONFIG_IDF_TARGET_ESP32P4
-// The ESP hardware RNG has a continuous entropy source only while an RF block
-// is running. Ethernet LAN mode deliberately keeps Wi-Fi and Bluetooth down,
-// so briefly start an unassociated station while creating login secrets. The
-// bootloader RNG helper is intentionally not used here: ESP-IDF limits it to
-// early boot, before normal RF/ADC/I2S operation begins.
-class WebConfigEntropyGuard {
-  wifi_mode_t _previous_mode;
-  bool _started_wifi;
-  bool _ready;
-
- public:
-  WebConfigEntropyGuard()
-      : _previous_mode(WiFi.getMode()), _started_wifi(false), _ready(true) {
-    if (_previous_mode == WIFI_MODE_NULL) {
-      _ready = WiFi.mode(WIFI_MODE_STA);
-      _started_wifi = _ready;
-    }
-  }
-
-  ~WebConfigEntropyGuard() {
-    if (_started_wifi) WiFi.mode(_previous_mode);
-  }
-
-  bool ready() const { return _ready; }
-};
-#endif
-
 static bool fillRandomBytes(uint8_t* output, size_t byte_count) {
   if (!output || byte_count == 0) return false;
-#ifndef CONFIG_IDF_TARGET_ESP32P4
-  WebConfigEntropyGuard entropy;
+  EntropyGuard entropy;
   if (!entropy.ready()) return false;
-#endif
 
   esp_fill_random(output, byte_count);
   return true;
@@ -528,6 +505,8 @@ void WebConfigServer::finalizeTeardown() {
   _session_generation = 0;
   _session_token[0] = 0;
   _stats_json[0] = 0;
+  _neighbours.reset();  // an answer still being sent keeps its own copy
+  _neighbours_wanted_until = 0;
   _setup_code[0] = 0;
   _setup_reminder_at = 0;
   if (_network_locked) {
@@ -633,6 +612,8 @@ void WebConfigServer::tick(uint32_t now) {
     _stats_built_at = now;
   }
 
+  if (_neighbours_wanted_until || _neighbours) refreshNeighbours(now);
+
 #ifndef NETWORK_ETHERNET_ONLY
   // Idle timeout: only the setup AP auto-stops (a deployed node must not be
   // left broadcasting an open AP). LAN mode runs until `stop webconfig`.
@@ -641,6 +622,31 @@ void WebConfigServer::tick(uint32_t now) {
     requestStop();
   }
 #endif
+}
+
+void WebConfigServer::refreshNeighbours(uint32_t now) {
+  WCLock lock(_mux);
+  // No answer can start to use the snapshot while _mux is held, so a count of one stays one.
+  switch (NeighbourPage::nextStep(_neighbours != nullptr, _neighbours.use_count() > 1,
+                                  _neighbours_wanted_until, _neighbours_built_at, now)) {
+    case NeighbourPage::Refresh::Keep:
+      break;
+    case NeighbourPage::Refresh::Build:
+      // use_count() orders nothing: see the last reads of the web task before writing.
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (!_neighbours) {
+        NeighbourPage::Snapshot* fresh = new (std::nothrow) NeighbourPage::Snapshot();
+        if (!fresh) break;  // the page keeps reading "pending"
+        _neighbours.reset(fresh);
+      }
+      _cb->fillNeighbours(*_neighbours);
+      _neighbours_built_at = now;
+      break;
+    case NeighbourPage::Refresh::Free:
+      _neighbours.reset();
+      _neighbours_wanted_until = 0;
+      break;
+  }
 }
 
 void WebConfigServer::drainBatch(uint32_t now) {
@@ -815,6 +821,30 @@ uint32_t WebConfigServer::handlerRefCount() const {
 void WebConfigServer::dispatchRequest(AsyncWebServerRequest* req, RequestHandler handler,
                                       bool locked) {
   wcLogReq(req);
+  // Ahead of the session: a refused request takes no lock and no reference, does
+  // not keep the hotspot open, and is answered while the server stops too.
+  switch (WebConfigRequest::check(req->getHeaders(), req->method() == HTTP_GET, req->url().c_str())) {
+    case WebConfigRequest::Outcome::Allow:
+      break;
+    case WebConfigRequest::Outcome::RedirectHome: {
+      // 0 for an IPv6 connection. localIP() and getLocalAddress() do not check the
+      // address type and can return part of an IPv6 address.
+      IPAddress ip(req->client()->getLocalAddress4().addr);
+      if (ip == IPAddress()) ip = activeNetworkLink().localIP();  // IPv6 connection
+      if (!(ip == IPAddress())) {
+        req->redirect(String("http://") + ip.toString() + "/");
+        return;
+      }
+    }  // no address to send the browser to
+    // fall through
+    case WebConfigRequest::Outcome::WrongHost:
+      req->send(421, "application/json",
+                "{\"error\":\"unknown host name, open this page by the IP address of the node\"}");
+      return;
+    case WebConfigRequest::Outcome::WrongOrigin:
+      req->send(403, "application/json", "{\"error\":\"request from another site\"}");
+      return;
+  }
   WebConfigServer* target = NULL;
   portENTER_CRITICAL(&s_wc_route_mux);
   if (_active != NULL) {
@@ -867,6 +897,7 @@ void WebConfigServer::registerRoutes() {
   _server->on("/api/cli", HTTP_POST, [](AsyncWebServerRequest* r) { dispatchRequest(r, &WebConfigServer::handleCliPost); },
               NULL, collectBody);
   _server->on("/api/stats", HTTP_GET, [](AsyncWebServerRequest* r) { dispatchRequest(r, &WebConfigServer::handleStats); });
+  _server->on("/api/neighbours", HTTP_GET, [](AsyncWebServerRequest* r) { dispatchRequest(r, &WebConfigServer::handleNeighbours); });
   _server->on("/api/scan", HTTP_GET, [](AsyncWebServerRequest* r) { dispatchRequest(r, &WebConfigServer::handleScan); });
   _server->on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest* r) { dispatchRequest(r, &WebConfigServer::handleReboot); });
   _server->on("/api/portal/exit", HTTP_POST, [](AsyncWebServerRequest* r) { dispatchRequest(r, &WebConfigServer::handlePortalExit); });
@@ -913,13 +944,16 @@ void WebConfigServer::handleRoot(AsyncWebServerRequest* req) {
   _last_activity = millis();
   if (req->hasHeader("If-None-Match") &&
       req->getHeader("If-None-Match")->value() == WEBCONFIG_HTML_ETAG) {
-    req->send(304);
+    AsyncWebServerResponse* res = req->beginResponse(304);
+    res->addHeader("Content-Security-Policy", WEBCONFIG_HTML_POLICY);
+    req->send(res);
     return;
   }
   AsyncWebServerResponse* res =
       req->beginResponse(200, "text/html", WEBCONFIG_HTML_GZ, WEBCONFIG_HTML_GZ_LEN);
   res->addHeader("Content-Encoding", "gzip");
   res->addHeader("ETag", WEBCONFIG_HTML_ETAG);
+  res->addHeader("Content-Security-Policy", WEBCONFIG_HTML_POLICY);
   req->send(res);
 }
 
@@ -976,6 +1010,7 @@ void WebConfigServer::handleStatus(AsyncWebServerRequest* req) {
   // batch's fixed slot, so the cap is MAX_BATCH — reported rather than
   // duplicated in the page, which cannot know how this build was sized.
   doc["max_cmds"] = MAX_BATCH;
+  if (_cb->hasNeighbours()) doc["neighbours"] = true;
 
   AsyncResponseStream* res = req->beginResponseStream("application/json");
   serializeJson(doc, *res);
@@ -1130,7 +1165,7 @@ void WebConfigServer::handleConfigGet(AsyncWebServerRequest* req) {
     mqtt["owner"] = (const char*)_obs->mqtt_owner_public_key;
     mqtt["email"] = (const char*)_obs->mqtt_email;
     mqtt["snmp"] = (bool)_obs->snmp_enabled;
-    mqtt["snmp_community"] = (const char*)_obs->snmp_community;
+    mqtt["snmp_community"] = _obs->snmp_community[0] ? SECRET_SENTINEL : "";
 
     JsonArray slots = mqtt.createNestedArray("slots");
     for (int i = 0; i < MAX_MQTT_SLOTS; i++) {
@@ -1671,6 +1706,38 @@ void WebConfigServer::handleStats(AsyncWebServerRequest* req) {
     return;
   }
   req->send(200, "application/json", _stats_json);
+}
+
+void WebConfigServer::handleNeighbours(AsyncWebServerRequest* req) {
+  if (_mode == MODE_OFF) { req->send(503); return; }
+  if (_mode == MODE_SETUP) {  // no login there
+    req->send(403, "application/json", "{\"error\":\"available after setup\"}");
+    return;
+  }
+  if (!checkAuth(req)) { req->send(401, "application/json", "{\"error\":\"auth\"}"); return; }
+  if (!_cb->hasNeighbours()) {
+    req->send(501, "application/json", "{\"error\":\"not supported\"}");
+    return;
+  }
+
+  std::shared_ptr<const NeighbourPage::Snapshot> snapshot;
+  {
+    WCLock lock(_mux);
+    const uint32_t until = millis() + NeighbourPage::kWatchMs;
+    _neighbours_wanted_until = until ? until : 1;  // tick() refreshes the snapshot while polled
+    snapshot = _neighbours;
+  }
+  if (!snapshot) {
+    req->send(200, "application/json", "{\"state\":\"pending\"}");
+    return;
+  }
+  // Written after this handler returned, and without _mux. The captured pointer
+  // keeps the snapshot alive and unchanged until the response is deleted.
+  NeighbourPage::Writer writer(snapshot.get());
+  req->send(req->beginChunkedResponse("application/json",
+      [snapshot, writer](uint8_t* out, size_t max, size_t) mutable {
+        return writer.read((char*)out, max);
+      }));
 }
 
 void WebConfigServer::handleScan(AsyncWebServerRequest* req) {

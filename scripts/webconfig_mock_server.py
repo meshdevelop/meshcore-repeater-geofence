@@ -21,6 +21,8 @@ Usage:
     python3 scripts/webconfig_mock_server.py               # LAN mode (login: password)
     python3 scripts/webconfig_mock_server.py --setup       # first-boot setup wizard
     python3 scripts/webconfig_mock_server.py --port 9000 --active-slots 2
+    python3 scripts/webconfig_mock_server.py --minify --lite   # as on 4 MB flash
+    python3 scripts/webconfig_mock_server.py --bind ::1    # http://[::1]:8080/
 Then open http://localhost:8080/ (or the chosen port). Editing index.html and
 refreshing shows changes immediately — the page is re-read per request.
 
@@ -33,6 +35,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -40,14 +43,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-INDEX_HTML = os.path.join(HERE, "..", "webui", "index.html")
+WEBUI = os.path.join(HERE, "..", "webui")
 
 sys.path.insert(0, HERE)
-# The build-time comment stripper, shared so --minify serves byte-for-byte what
-# the generator embeds rather than a second implementation that could drift.
-from webconfig_minify import strip_source  # noqa: E402
+# The build-time page selection and comment stripper, shared so --minify serves
+# byte-for-byte what the generator embeds rather than a second implementation
+# that could drift.
+from webconfig_pages import POLICY, build_page, load_source, select_blocks  # noqa: E402
 
 MINIFY = False
+PAGE = "full"
 # Overridable with --fw-version to exercise the console's channel labelling:
 #   v1.16.0.5-observer-a1b2c3d            release
 #   v1.16.0.5-observer-beta-dev-a1b2c3d   dev
@@ -94,6 +99,31 @@ SCAN_NETWORKS = [
     {"ssid": "HomeNet-5G", "rssi": -61, "enc": True},
     {"ssid": "Neighbor 2.4", "rssi": -78, "enc": True},
     {"ssid": "OpenGuest", "rssi": -83, "enc": False},
+]
+
+
+# GET /api/neighbours: name, position from the node in millionths of a degree
+# (None: not in the advert), snr4 and age in seconds (None: unknown). Every case
+# the page has to handle; more are made up from here, see State.neighbours_json.
+MAX_NEIGHBOURS = 50
+NEIGHBOURS = [
+    ("Utrecht-Noord", (31000, 12000), 38, 40),
+    ("Tower A", (-52000, 88000), 21, 310),          # two on the same spot
+    ("Tower B", (-52000, 88000), -6, 95),
+    ("On my roof", (0, 0), 51, 12),                 # on the spot of the node
+    ("Far away", (5400000, 0), -71, 7300),          # 600 km
+    ("No position", None, 4, 1800),
+    ("No clock", (90000, -140000), -29, None),
+    ("", (-15000, -44000), 12, 620),                # no name
+    ("<b>x</b>", (64000, 71000), -12, 86500),
+    ('"quote"', (-120000, -20000), -44, 260000),
+    ("\u0634\u0645\u0627\u0644", (18000, -96000), 7, 3500),
+    ("Almost gone", (210000, 160000), -80, 5400),
+    # The longest an advert can carry: 31 bytes, or 23 with a position.
+    ("NL-UTR-Domtoren-Noord-Repeater1", None, 15, 240),
+    ("UtrechtOvervechtNoordRepeater01", None, -18, 4100),
+    ("Amersfoort Watertoren 1", (43000, 187000), 9, 150),    # differ in the last character
+    ("Amersfoort Watertoren 2", (47000, 193000), -3, 900),
 ]
 
 
@@ -170,6 +200,10 @@ class State:
         self.cli = {"state": "idle"}   # deferred CLI sequence, see /api/cli
         self.admin_pwd_set = False     # satisfies the initial-setup invariant
         self.scan_started = None
+        # None: a build without a neighbour table
+        self.neighbours = None if args.no_neighbours else args.neighbours
+        self.no_position = args.no_position
+        self.neighbours_asked = False  # the first request finds no snapshot
 
     # ---- auth -------------------------------------------------------------
     def is_authed(self, headers):
@@ -187,6 +221,7 @@ class State:
         c.pop("cli")                       # CLI-only settings: not part of this contract
         c["wifi"]["pwd"] = SENTINEL if self.cfg["wifi"]["pwd"] else ""
         c["radio"]["ro_password"] = SENTINEL if self.cfg["radio"]["ro_password"] else ""
+        c["mqtt"]["snmp_community"] = SENTINEL if self.cfg["mqtt"]["snmp_community"] else ""
         for s in c["mqtt"]["slots"]:
             s["password"] = SENTINEL if s["password"] else ""
             s["token"] = SENTINEL if s["token"] else ""
@@ -212,7 +247,28 @@ class State:
         # retry rather than latch "this board has no board commands".
         if time.time() - self.start >= self.probe_delay:
             out["board_cmds"] = ",".join(self.board_cmds)
+        if self.neighbours is not None:
+            out["neighbours"] = True
         return out
+
+    # ---- neighbours (NeighbourPage::Writer) --------------------------------
+    def neighbours_json(self):
+        lat = round(self.cfg["radio"]["lat"] * 1e6)
+        lon = round(self.cfg["radio"]["lon"] * 1e6)
+        up = int(time.time() - self.start)
+        rows = []
+        for i in range(self.neighbours):
+            if i < len(NEIGHBOURS):
+                name, pos, snr4, age = NEIGHBOURS[i]
+            else:
+                name, snr4, age = "Node %d" % (i + 1), 48 - i * 2, i * 60
+                pos = (i * 7919 % 400 * 1000 - 200000, i * 6101 % 600 * 1000 - 300000)
+            rows.append({
+                "key": "%08x" % ((i + 1) * 0x9E3779B1 & 0xFFFFFFFF), "name": name,
+                "pos": [lat + pos[0], lon + pos[1]] if pos else None,
+                "snr4": snr4, "age": None if age is None else age + up})
+        return {"self": None if self.no_position or not (lat or lon) else [lat, lon],
+                "max": MAX_NEIGHBOURS, "list": rows}
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +298,8 @@ STR_KEYS = {"name": ("radio", "name"), "wifi.ssid": ("wifi", "ssid"),
             "mqtt.origin": ("mqtt", "origin"), "mqtt.ntp": ("mqtt", "ntp"),
             "mqtt.email": ("mqtt", "email"), "timezone": ("mqtt", "timezone"),
             "snmp.community": ("mqtt", "snmp_community"), "mqtt.tx": ("mqtt", "tx")}
-SECRET_STR_KEYS = {"wifi.pwd": ("wifi", "pwd"), "ro.password": ("radio", "ro_password")}
+SECRET_STR_KEYS = {"wifi.pwd": ("wifi", "pwd"), "ro.password": ("radio", "ro_password"),
+                   "snmp.community": ("mqtt", "snmp_community")}
 
 # The CLI-only settings, typed the same way so apply_set/cli_read_key reach them
 # through the existing lookups rather than a parallel code path.
@@ -552,6 +609,11 @@ def is_secret_key(key):
     return key in SECRET_STR_KEYS or bool(re.match(r"^mqtt[1-6]\.(password|token)$", key))
 
 
+# Secret names are matched by prefix. Mirrors wcIsSecretReadCommand().
+SECRET_READ_RE = re.compile(r"prv\.key|guest\.password|ro\.password|alert\.psk|bridge\.secret"
+                            r"|wifi\.pwd|snmp\.community|mqtt[1-6]\.(?:password|token)")
+
+
 # ---------------------------------------------------------------------------
 # CLI command execution (backs /api/cli), mirroring CommonCLI enough to give
 # the terminal UI realistic single- and multi-line replies.
@@ -596,12 +658,8 @@ def cli_unavailable(cmd):
 def cli_reads_secret(cmd):
     """Commands that READ a secret. CommonCLI gates these on the caller being
     the serial console; the portal is not, so the value is masked here the way
-    CommonCLI masks it for remote callers. Mirrors wcCliReadsSecret()."""
-    if not cmd.startswith("get "):
-        return False
-    key = cmd[4:].strip()
-    return key in ("prv.key", "guest.password", "alert.psk", "bridge.secret") \
-        or is_secret_key(key)
+    CommonCLI masks it for remote callers. Mirrors wcIsSecretReadCommand()."""
+    return cmd.startswith("get ") and bool(SECRET_READ_RE.match(cmd[4:].lstrip(" ")))
 
 
 def cli_reply_is_failure(reply):
@@ -674,6 +732,9 @@ def cli_get(cfg, key):
 
 
 def _cli_get_value(cfg, key):
+    secret = SECRET_READ_RE.match(key)
+    if secret:
+        key = secret.group(0)          # matched by prefix, as above
     if key in BOARD_CMD_GATE:
         val = board_get(cfg, key)
         # Not answered: the board has no hook for it, so CommonCLI's own getter
@@ -890,6 +951,8 @@ class Handler(BaseHTTPRequestHandler):
             if self._need_auth():
                 return
             return self._json(200, self._stats())
+        if path == "/api/neighbours":
+            return self._neighbours()
         if path == "/api/scan":
             if self._need_auth():
                 return
@@ -922,22 +985,24 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- endpoint impls --
     def _serve_index(self):
+        # With --minify, serve what the device actually serves. The generator
+        # strips comments and indentation before compressing, so --minify is how
+        # you exercise those bytes in a browser rather than trusting that
+        # stripping a 100 KB page never changes its behaviour.
         try:
-            with open(INDEX_HTML, "rb") as f:      # re-read each time -> live edits
-                html = f.read()
+            source = load_source(WEBUI)            # re-read each time -> live edits
+            html = (build_page if MINIFY else select_blocks)(source, PAGE).encode("utf-8")
         except OSError:
             self.send_error(500, "webui/index.html not found")
             return
-        if MINIFY:
-            # Serve what the device actually serves. The generator strips
-            # comments and indentation before compressing, so --minify is how
-            # you exercise those bytes in a browser rather than trusting that
-            # stripping a 100 KB page never changes its behaviour.
-            html = strip_source(html.decode("utf-8")).encode("utf-8")
+        except ValueError as e:
+            self.send_error(500, "Page does not build", str(e))
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(html)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", POLICY)
         self.end_headers()
         self.wfile.write(html)
 
@@ -1164,6 +1229,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"state": "scanning"})
         return self._json(200, {"state": "done", "networks": SCAN_NETWORKS})
 
+    def _neighbours(self):
+        if ST.setup_mode:
+            return self._json(403, {"error": "available after setup"})
+        if self._need_auth():
+            return
+        if ST.neighbours is None:
+            return self._json(501, {"error": "not supported"})
+        if not ST.neighbours_asked:
+            ST.neighbours_asked = True
+            return self._json(200, {"state": "pending"})
+        return self._json(200, ST.neighbours_json())
+
     def _stats(self):
         up = int(time.time() - ST.start)
         slots = []
@@ -1189,7 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global ST, PORT, MINIFY, FW_VERSION
+    global ST, PORT, MINIFY, PAGE, FW_VERSION
     ap = argparse.ArgumentParser(description="Mock WebConfig portal backend")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--setup", action="store_true", help="first-boot setup wizard mode")
@@ -1204,14 +1281,28 @@ def main():
                     help="version string to report, shaped like build.sh's embedded one")
     ap.add_argument("--minify", action="store_true",
                     help="serve the comment-stripped page the device ships, not the source")
+    ap.add_argument("--lite", action="store_true",
+                    help="serve the page of boards with 4 MB flash")
+    ap.add_argument("--neighbours", type=int, default=len(NEIGHBOURS), metavar="N",
+                    choices=range(MAX_NEIGHBOURS + 1),
+                    help="how many neighbours the node heard, 0 to 50 (default: %(default)s)")
+    ap.add_argument("--no-position", action="store_true",
+                    help="the node has no position of its own")
+    ap.add_argument("--no-neighbours", action="store_true",
+                    help="a build without a neighbour table")
+    ap.add_argument("--bind", default="127.0.0.1", help="address to listen on, ::1 for IPv6")
     args = ap.parse_args()
     ST, PORT, MINIFY = State(args), args.port, args.minify
+    PAGE = "lite" if args.lite else "full"
     FW_VERSION = args.fw_version
 
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    ipv6 = ":" in args.bind
+    ThreadingHTTPServer.address_family = socket.AF_INET6 if ipv6 else socket.AF_INET
+    srv = ThreadingHTTPServer((args.bind, args.port), Handler)
     mode = "SETUP (wizard)" if args.setup else "LAN (login: %s)" % ADMIN_PASSWORD
     print("WebConfig mock backend — %s%s" % (mode, "  [minified]" if MINIFY else ""))
-    print("  open http://localhost:%d/   (Ctrl-C to stop)" % args.port)
+    host = "[%s]" % args.bind if ipv6 else "localhost" if args.bind == "127.0.0.1" else args.bind
+    print("  %s page, open http://%s:%d/   (Ctrl-C to stop)" % (PAGE, host, args.port))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

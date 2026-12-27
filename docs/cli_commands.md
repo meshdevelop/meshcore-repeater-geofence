@@ -120,6 +120,15 @@ Lets a repeater without GPS, NTP or a battery-backed clock set its clock from th
 - `start ota ap`: always raises the `MeshCore-OTA` Wi-Fi hotspot, even when joined to a network. Use this when the network applies client isolation and the station IP isn't reachable.
 - `stop ota`: stops an idle manual-OTA web server, releases port 80, and re-enables automatic network switching. It refuses while a firmware upload is in progress.
 
+**ESP32 repeaters, room servers and sensors:** `start ota` opens an update page, and the reply shows its address: `Started: http://<address>/update`. On a network that is the address of the node, on the `MeshCore-OTA` hotspot `192.168.4.1`.
+
+- The page asks for a login: user `admin` and the admin password. Without an admin password the reply is `Error: set an admin password first` and the page does not open.
+- Change the factory password first (`password <new password>`). Use a long one with plain ASCII characters only.
+- A password changed while the page is open counts from the next `start ota`.
+- `start ota` while the page is open starts the 15 minutes again and ends all earlier logins. Opening the page or logging in does not extend them. If the reply is `Error: secure random source unavailable`, nobody can log in: run `start ota` again.
+- To upload with `curl`, add `--digest` and send the MD5 of the file before the file: `curl --digest -u admin -F "MD5=<md5 of the file>" -F "file=@firmware.bin" http://<address>/update`
+- The page uses plain HTTP and the hotspot has no password. Someone who listens on the same network or hotspot can reuse a captured login until the page closes or the next `start ota`, so run `stop ota` when you are done. The node restarts by itself after an upload. The page can stay at 100%: check the new version with `ver`.
+
 ### Online firmware update (observer builds)
 
 - `ota check`: runs a background manifest check. On the serial console the result is printed when the check ends; the WebConfig terminal and LoRa remote admin (repeater and room server) wait for it and reply once with the result. A check within 60 seconds of the last one answers from that result (including errors) and shows its age; after that a fresh check runs. Does not flash or stop the bridge. `ota update` refuses while a check runs; retry after it finishes.
@@ -1117,6 +1126,8 @@ Refer to the node's manual for the correct settings to use.
 **Default:** `<blank>`
 
 **Note:** `|` characters are translated to newlines
+
+**Note:** An app gets the firmware version, node name and owner info in one answer of at most 163 bytes. If they are longer together, the end of the owner info is left out of the answer. `get owner.info` shows the whole text.
 
 **Note:** Requires firmware 1.12+
 
@@ -2333,6 +2344,21 @@ See [Recover one broker](../MQTT_IMPLEMENTATION.md#recover-one-broker).
 **Default:** `off`
 
 > **Note:** When the observer is stuck in a state only a reboot clears, the node sends an alert and reboots 1 min later. The states are a bridge stop that never completed (10 min), an MQTT client that could not be stopped (30 min), and every slot down for 2 h while NTP shows the internet is reachable. The all-slots-down hold adds up to 30 min of per-node random delay, chosen once at boot. Slots refused by their broker (wrong credentials) do not count. A node must be up 30 min first, each consecutive self-heal reboot doubles the wait (up to 8x), and after 5 in a row it only alerts. All-slots-down gets one reboot per outage, and only if no self-heal reboot of any cause has occurred since the last healthy period; after that it only alerts. Ten healthy minutes resets the count and re-arms all-slots-down, either with a connected slot or with the bridge deliberately off and clean. `get` also shows the last self-heal cause and count, or `none`. The repeater keeps working in all of these states.
+
+---
+
+#### Start or stop the web panel (MQTT observer only)
+**Usage:**
+- `start webconfig`
+- `start webconfig ap`
+- `stop webconfig`
+
+**Description:**
+- `start webconfig` serves the web panel on the node's network address, with the admin password as login. On a node that has not been set up yet it starts the first setup: over Ethernet with a setup code, without a network connection on a setup hotspot.
+- `start webconfig ap` always starts the setup hotspot `MeshCore-Setup-XXXX`, which has no login. On WiFi, run `set bridge off` first. The hotspot stops by itself after 10 minutes without a connected device.
+- `stop webconfig` stops the web panel. It also pauses `webconfig.autostart` until the next reboot.
+
+> **Note:** Open the web panel by the IP address of the node or by a local name. A local name is a name without a dot, or a name that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain` or `.fritz.box`. The node does not announce a name itself, so a name works only if your network knows it. Under any other name the node sends the browser to its IP address, which does not open from outside your network, and refuses the `/api/` requests (421). A POST request whose `Origin` header differs from its `Host` header is refused with `request from another site` (403). A reverse proxy whose name or port differs from what the node receives, also with a local name, must therefore send the IP address of the node as `Host` and remove the `Origin` header; otherwise login fails.
 
 ---
 
