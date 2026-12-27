@@ -36,12 +36,34 @@ The full command reference is in [packet_filter_reference.md](packet_filter_refe
 | Advert window, `filter advert <hours>` | Relays each node's flood advert at most once per window, so one node advertising every few minutes can't use up the advert budget. | Off | `filter stats advert` |
 | Blocked channels, `filter channel add <#name>` | Drops group texts on that channel. | None | `filter stats channel` |
 | Blocked path prefixes, `filter path add <hex>` | Drops everything that came through a repeater whose ID starts with that prefix: for one upstream repeater that keeps injecting junk. | None | `filter stats path` |
+| Made-up hops, `filter forged add <hash,…>` | Drops channel messages whose first 3 hops are all on a list you enter. See [below](#made-up-hops-the-filter-for-one-spam-generator). | Empty list (off) | `filter stats forged` |
 | Sender and text rules, `filter sender add …`, `filter text add …` | Block, throttle (one per N seconds) or dose (a percentage) group texts by sender name or text pattern. Only on channels the repeater can read: Public plus the watch list (`filter watch add`). Allow exceptions with `filter allow add`. | None | `filter stats sender`, `filter stats text` |
 | Malformed messages, `filter malformed on` | Drops Public group texts with a bad timestamp, structure, empty text or invalid UTF-8. | Off | `filter stats malformed` |
 | Message age, `filter age <minutes>` | Drops group texts stamped too far in the past or future (replays). Needs a correct repeater clock. | Off | `filter stats age` |
 | Minimum SNR, `filter snr <dB>` | Doesn't relay floods heard below that SNR. Careful at the edge of the mesh. | Off | `filter stats snr` |
 
 Type numbers are listed by `filter types`: `00` request, `01` response, `02` DM, `03` ACK, `04` advert, `05` group text, `06` group data, `07` anonymous request, `08` path, `09` trace, `10` multipart, `11` control.
+
+### Made-up hops: the filter for one spam generator
+
+*In DMC's development firmware since 25 December 2026; in this fork from v1.19.0.9.*
+
+A sender writes the start of the path itself, so spam can begin with hops it never took. According to DMC, one generator behind most spam on the Dutch channels puts 3 to 6 made-up hops in front, picked from a fixed list of real repeater IDs. `filter forged` drops a channel message when its first 3 hops are **all** on your list.
+
+```
+filter dryrun on                # try it first; holds for the whole filter
+filter forged add 011e,01c8,…   # the three lines with all 52 hashes: see the link below
+filter forged list              # what is on the list
+filter stats forged             # what it dropped
+filter dryrun off               # enforce
+```
+
+- The list is empty until you fill it. The three lines to copy are in [packet_filter_reference.md](packet_filter_reference.md#list-for-the-dutch-spam-generator).
+- DMC measured the list against 30 days of channel messages: it catches 89% of this generator's spam, and 1 genuine message.
+- These are IDs of **real repeaters**. Remove the ones that real routes near you start with: `filter forged remove <hash>`.
+- The spammer can switch to other hops at any time. The list then stops working and needs replacing.
+
+How it compares with the geofence of this fork: [see part 2](#geofence-or-made-up-hops).
 
 ### Things to know
 
@@ -73,7 +95,7 @@ The geofence hooks into DMC's filter: it follows `filter on/off` and `filter dry
 
 ### Geofence: recognising spam by where it enters the mesh
 
-**The problem.** A spammer can pick any sender name and any text, so sender and text rules are easy to dodge. What a spammer cannot fake is the path: every repeater that relays a packet adds its own ID, and the first hops are close to where the packet entered the mesh.
+**The problem.** A spammer can pick any sender name and any text, so sender and text rules are easy to dodge. The path says more: every repeater that relays a packet adds its own ID, so the first hops normally show where the packet entered the mesh. A sender can put made-up hops in front, though. The spam seen so far mostly uses IDs of repeaters around Amsterdam for that, so the geofence recognises it all the same.
 
 **What it does.** The geofence looks up the first hops of a group text's path in a list of repeater locations, and drops the message when it started inside a circle you set.
 
@@ -116,6 +138,36 @@ python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
 ```
 
 Details in `docs/packet_filter_reference.md`, under "The prefix list".
+
+### Geofence or made-up hops?
+
+Both look at the first hops of a channel message, but they ask a different question. The geofence asks: *does this message seem to start in this area?* `filter forged` asks: *does this message look like that one spammer?*
+
+| | Geofence, `filter geo` | Made-up hops, `filter forged` |
+| --- | --- | --- |
+| From | This fork | DMC, also in this fork |
+| Catches | Every group text that starts inside the circle | Only spam that starts with hops from the list |
+| Real messages from that area | Dropped too | Nearly all relayed |
+| Spammer picks other hops inside the circle | Keeps working | Stops working until the list is replaced |
+| Spammer picks hops outside the circle | Misses it | Works if those hops are on the list |
+| Paths | 2- and 3-byte | 2-byte with DMC's list; 3-byte only if you add 3-byte hashes |
+| Applies to | Group texts | Group texts and group data |
+
+How much they overlap depends on the board, because the geofence works differently there:
+
+| | ESP32 with Wi-Fi (Heltec V4 observer) | nRF52 (such as the SenseCAP Solar; [build withdrawn for now](#getting-the-firmware)) |
+| --- | --- | --- |
+| Geofence list | All known repeaters with their location | Only the prefixes of repeaters inside the circle |
+| Updating that list | By itself, daily | By hand, with CLI commands |
+| A hop that is not on the list | Is skipped; the next hop gets the vote | Counts as "outside" |
+| What `filter forged` adds | Little: the geofence already catches most of this spam | More: some hops on DMC's list are not on the prefix list. Two of those among the first three and the geofence relays the message |
+| Loading the `filter forged` list | 3 commands | 3 commands, against about 11 for the prefix list |
+
+**Which one?**
+
+- **ESP32:** use both. It costs the repeater almost nothing.
+- **nRF52:** use both as well. If you want only one, start with `filter forged`: it is quicker to load and lets normal messages from the area through.
+- **Is the geofence still needed?** `filter forged` runs first, so with both on, `filter stats geo` counts only what `filter forged` missed. If that stays low for a few days, or turns out to be mostly normal chat, consider `filter geo off`. The circle is kept, so `filter geo on` brings it back when the spammer changes his hops.
 
 ### Loop check: dropping packets that went round a loop
 

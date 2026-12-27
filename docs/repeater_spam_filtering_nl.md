@@ -36,12 +36,34 @@ De volledige commandoreferentie staat in [packet_filter_reference.md](packet_fil
 | Advertvenster, `filter advert <uren>` | Stuurt de flood-advert van elke node hoogstens één keer per venster door, zodat één node die om de paar minuten adverteert het advertbudget niet kan opmaken. | Uit | `filter stats advert` |
 | Geblokkeerde kanalen, `filter channel add <#naam>` | Houdt groepsberichten op dat kanaal tegen. | Geen | `filter stats channel` |
 | Geblokkeerde padprefixen, `filter path add <hex>` | Houdt alles tegen wat via een repeater kwam waarvan de ID met die prefix begint: voor één repeater stroomopwaarts die steeds rommel inbrengt. | Geen | `filter stats path` |
+| Verzonnen hops, `filter forged add <hash,…>` | Houdt kanaalberichten tegen waarvan de eerste 3 hops allemaal op een lijst staan die jij invoert. Zie [hieronder](#verzonnen-hops-het-filter-voor-één-spamgenerator). | Lege lijst (uit) | `filter stats forged` |
 | Afzender- en tekstregels, `filter sender add …`, `filter text add …` | Blokkeren, afknijpen (één per N seconden) of doseren (een percentage) van groepsberichten op afzendernaam of tekstpatroon. Alleen op kanalen die de repeater kan lezen: Public plus de volglijst (`filter watch add`). Uitzonderingen met `filter allow add`. | Geen | `filter stats sender`, `filter stats text` |
 | Misvormde berichten, `filter malformed on` | Houdt groepsberichten op Public tegen met een ongeldige tijd, structuur, lege tekst of ongeldige UTF-8. | Uit | `filter stats malformed` |
 | Berichtleeftijd, `filter age <minuten>` | Houdt groepsberichten tegen met een tijdstempel te ver in het verleden of de toekomst (herhalingen). Vraagt om een goede klok op de repeater. | Uit | `filter stats age` |
 | Minimale SNR, `filter snr <dB>` | Stuurt floods die zwakker dan die SNR binnenkwamen niet door. Voorzichtig aan de rand van het mesh. | Uit | `filter stats snr` |
 
 `filter types` geeft de typenummers: `00` verzoek, `01` antwoord, `02` DM, `03` ontvangstbevestiging (ACK), `04` advert, `05` groepsbericht, `06` groepsdata, `07` anoniem verzoek, `08` pad, `09` trace, `10` multipart, `11` control.
+
+### Verzonnen hops: het filter voor één spamgenerator
+
+*Sinds 25 december 2026 in de ontwikkelfirmware van DMC; in deze fork vanaf v1.19.0.9.*
+
+Een afzender schrijft het begin van het pad zelf, dus spam kan beginnen met hops waar het bericht nooit langs is gekomen. Volgens DMC zet één generator, die achter de meeste spam op de Nederlandse kanalen zit, 3 tot 6 verzonnen hops vooraan, gekozen uit een vaste lijst met ID's van echte repeaters. `filter forged` houdt een kanaalbericht tegen als de eerste 3 hops **allemaal** op jouw lijst staan.
+
+```
+filter dryrun on                # eerst proefdraaien; geldt voor het hele filter
+filter forged add 011e,01c8,…   # de drie regels met alle 52 hashes: zie de link hieronder
+filter forged list              # wat er op de lijst staat
+filter stats forged             # wat het heeft tegengehouden
+filter dryrun off               # op scherp zetten
+```
+
+- De lijst is leeg totdat je hem vult. De drie regels om te kopiëren staan in [packet_filter_reference.md](packet_filter_reference.md#list-for-the-dutch-spam-generator) (Engels).
+- DMC heeft de lijst vergeleken met 30 dagen aan kanaalberichten: hij vangt 89% van de spam van deze generator, en 1 echt bericht.
+- Het zijn ID's van **echte repeaters**. Haal de ID's weg waar echte routes bij jou in de buurt mee beginnen: `filter forged remove <hash>`.
+- De spammer kan op elk moment andere hops kiezen. Dan werkt de lijst niet meer en is er een nieuwe nodig.
+
+Hoe dit zich verhoudt tot de geofence van deze fork: [zie deel 2](#geofence-of-verzonnen-hops).
 
 ### Goed om te weten
 
@@ -73,7 +95,7 @@ De geofence haakt in op het filter van DMC: hij volgt `filter on/off` en `filter
 
 ### Geofence: spam herkennen aan waar die het mesh binnenkomt
 
-**Het probleem.** Een spammer kan elke afzendernaam en elke tekst kiezen, dus afzender- en tekstregels zijn makkelijk te omzeilen. Wat een spammer niet kan vervalsen, is het pad: elke repeater die een pakket doorstuurt, voegt zijn eigen ID toe, en de eerste hops liggen dicht bij de plek waar het pakket het mesh binnenkwam.
+**Het probleem.** Een spammer kan elke afzendernaam en elke tekst kiezen, dus afzender- en tekstregels zijn makkelijk te omzeilen. Het pad zegt meer: elke repeater die een pakket doorstuurt, voegt zijn eigen ID toe, dus de eerste hops laten normaal zien waar het pakket het mesh binnenkwam. Een afzender kan er wel verzonnen hops voor zetten. De spam die tot nu toe is gezien, gebruikt daarvoor vooral ID's van repeaters rond Amsterdam, dus de geofence herkent die toch.
 
 **Wat hij doet.** De geofence zoekt de eerste hops van het pad van een groepsbericht op in een lijst met repeaterlocaties, en houdt het bericht tegen als het binnen een cirkel begon die jij instelt.
 
@@ -116,6 +138,36 @@ python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
 ```
 
 Details in `docs/packet_filter_reference.md`, onder "The prefix list".
+
+### Geofence of verzonnen hops?
+
+Beide kijken naar de eerste hops van een kanaalbericht, maar ze stellen een andere vraag. De geofence vraagt: *lijkt dit bericht in dit gebied te beginnen?* `filter forged` vraagt: *lijkt dit bericht op die ene spammer?*
+
+| | Geofence, `filter geo` | Verzonnen hops, `filter forged` |
+| --- | --- | --- |
+| Van | Deze fork | DMC, zit ook in deze fork |
+| Vangt | Elk groepsbericht dat binnen de cirkel begint | Alleen spam die begint met hops van de lijst |
+| Echte berichten uit dat gebied | Worden ook tegengehouden | Gaan bijna allemaal door |
+| Spammer kiest andere hops binnen de cirkel | Blijft werken | Werkt niet meer tot de lijst is vervangen |
+| Spammer kiest hops buiten de cirkel | Mist de spam | Werkt als die hops op de lijst staan |
+| Paden | 2 en 3 bytes | 2 bytes met de lijst van DMC; 3 bytes alleen als je zelf 3-byte hashes toevoegt |
+| Geldt voor | Groepsberichten | Groepsberichten en groepsdata |
+
+Hoeveel ze overlappen, hangt af van het board, omdat de geofence daar anders werkt:
+
+| | ESP32 met wifi (Heltec V4-observer) | nRF52 (zoals de SenseCAP Solar; [build voorlopig teruggetrokken](#de-firmware)) |
+| --- | --- | --- |
+| Lijst van de geofence | Alle bekende repeaters met hun locatie | Alleen de prefixen van repeaters binnen de cirkel |
+| Die lijst bijwerken | Gaat vanzelf, dagelijks | Met de hand, met CLI-commando's |
+| Een hop die niet op de lijst staat | Wordt overgeslagen; de volgende hop mag stemmen | Telt als "buiten" |
+| Wat `filter forged` toevoegt | Weinig: de geofence vangt de meeste van deze spam al | Meer: sommige hops van DMC's lijst staan niet op de prefixlijst. Zitten er daar twee van bij de eerste drie, dan laat de geofence het bericht door |
+| De lijst van `filter forged` laden | 3 commando's | 3 commando's, tegen ongeveer 11 voor de prefixlijst |
+
+**Welke kies je?**
+
+- **ESP32:** gebruik ze allebei. Het kost de repeater bijna niets.
+- **nRF52:** gebruik ze ook allebei. Wil je er maar één, begin dan met `filter forged`: dat is sneller ingesteld en laat gewone berichten uit het gebied door.
+- **Is de geofence nog nodig?** `filter forged` komt eerst aan de beurt, dus als ze allebei aan staan, telt `filter stats geo` alleen wat `filter forged` heeft gemist. Blijft dat een paar dagen laag, of blijkt het vooral gewoon geklets te zijn, overweeg dan `filter geo off`. De cirkel blijft bewaard, dus met `filter geo on` staat hij weer aan als de spammer zijn hops verandert.
 
 ### Luscontrole: pakketten tegenhouden die een rondje hebben gelopen
 
