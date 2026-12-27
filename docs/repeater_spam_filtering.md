@@ -167,7 +167,7 @@ How much they overlap depends on the board, because the geofence works different
 
 - **ESP32:** use both. It costs the repeater almost nothing.
 - **nRF52:** use both as well. If you want only one, start with `filter forged`: it is quicker to load and lets normal messages from the area through.
-- **Is the geofence still needed?** `filter forged` runs first, so with both on, `filter stats geo` counts only what `filter forged` missed. If that stays low for a few days, or turns out to be mostly normal chat, consider `filter geo off`. The circle is kept, so `filter geo on` brings it back when the spammer changes his hops.
+- **Is the geofence still needed?** `filter forged` runs first, so with both on, `filter stats geo` counts only what `filter forged` missed. If that stays low for a few days, or turns out to be mostly genuine messages, consider `filter geo off`. The circle is kept, so `filter geo on` brings it back when the spammer changes his hops.
 
 ### Loop check: dropping packets that went round a loop
 
