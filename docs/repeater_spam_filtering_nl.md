@@ -169,7 +169,7 @@ Hoeveel ze overlappen, hangt af van het board, omdat de geofence daar anders wer
 - **nRF52:** gebruik ze ook allebei. Wil je er maar één, begin dan met `filter forged`: dat is sneller ingesteld en laat gewone berichten uit het gebied door.
 - **Is de geofence nog nodig?** `filter forged` komt eerst aan de beurt, dus als ze allebei aan staan, telt `filter stats geo` alleen wat `filter forged` heeft gemist. Blijft dat een paar dagen laag, of blijken het vooral gewone berichten te zijn, overweeg dan `filter geo off`. De cirkel blijft bewaard, dus met `filter geo on` staat hij weer aan als de spammer zijn hops verandert.
 
-### Luscontrole: pakketten tegenhouden die een rondje hebben gelopen
+### Luscontrole: pakketten tegenhouden die in een lus zijn beland
 
 *Eerst een toevoeging van deze fork; sinds 18 december 2026 onderdeel van het filter van DMC zelf.*
 
