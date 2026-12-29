@@ -225,6 +225,14 @@ Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-rep
 | Heltec V4 MQTT-observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence en luscontrole | Vanaf de observer-firmware van DMC bijwerken via wifi met `start ota` en de gewone `.bin` uploaden (niet de `-merged.bin`, die is voor flashen via de kabel). |
 | SenseCAP Solar-repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefixlijst) en luscontrole | **Teruggetrokken: niet flashen (zie de waarschuwing hierboven).** |
 
+**Later bijwerken.** Vanaf v1.19.0.10 kan de Heltec V4 nieuwe releases van deze fork zelf ophalen:
+
+1. `ota check` laat zien of er een nieuwere release is. Het kan ongeveer 10 minuten duren voordat een nieuwe zichtbaar is.
+2. `ota update` downloadt en installeert die, en herstart daarna de repeater. Je instellingen blijven bewaard.
+3. `ver` toont de nieuwe versie.
+
+De repeater heeft hiervoor een internetverbinding nodig, maar je kunt de commando's ook via LoRa geven. Bijwerken gebeurt nooit vanzelf. Heb je een oudere versie of werkt `ota update` niet, gebruik dan `start ota` zoals in de tabel.
+
 Terug naar de firmware van DMC gaat op dezelfde manier, en alle instellingen blijven bewaard.
 
 Een voorstel om mee te beginnen, in proefdraaimodus tot de aantallen er goed uitzien:
