@@ -233,7 +233,7 @@ Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-rep
 
 De repeater heeft hiervoor een internetverbinding nodig, maar je kunt de commando's ook via LoRa geven. Bijwerken gebeurt nooit vanzelf. Heb je een oudere versie of werkt `ota update` niet, gebruik dan `start ota` zoals in de tabel.
 
-Terug naar de firmware van DMC gaat op dezelfde manier, en alle instellingen blijven bewaard.
+Terug naar de firmware van DMC gaat met `start ota` en de `.bin` van DMC zelf, en alle instellingen blijven bewaard.
 
 Een voorstel om mee te beginnen, in proefdraaimodus tot de aantallen er goed uitzien:
 
