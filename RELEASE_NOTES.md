@@ -4,6 +4,19 @@ What changed in each release of this fork, newest first. The "rmb build" workflo
 puts the section of the version it releases at the top of the release notes on
 GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
+## v1.19.0.11
+
+**After updating, switch the new rule on:** `filter geo jump on`. It is off by default.
+
+- **New: `filter geo jump`,** against the spam that has been getting past the geofence since 29 December. The spammer now starts the path with a few made-up hops from another part of the country. The rule finds the impossible jump from there to where the message really entered the mesh, and lets the geofence judge the path from that point. On one evening of messages it caught all 12 spam messages. It also dropped 18 ordinary messages with the same kind of made-up path, which the spammer probably resent, and none of the other 553. Needs the geofence to be on.
+
+**Changed by DMC, so you may notice:**
+
+- **The web panel** only answers on the IP address or a local name (such as `name.local` or `name.lan`). With another DNS name, your browser is sent on to the IP address. It has a new Neighbours tab with a list and a map.
+- **The page behind `start ota`** now asks for user `admin` and your admin password.
+
+**MQTT:** the `geo` block has `jump_km` and `jump` when the new rule is used.
+
 ## v1.19.0.10
 
 - **New: `ota check` and `ota update` work, and install the latest release of this fork.** The repeater downloads it over its own network connection, so you can also give the command over LoRa. It never updates by itself. A new release can take 10 minutes to show up.
