@@ -55,11 +55,14 @@
 #define GEOFENCE_MAX_LIST_SIZE (256u * 1024u)  // ~37k repeaters; a bigger file is refused
 #define GEOFENCE_MIN_KM        0.1
 #define GEOFENCE_MAX_KM        500.0
+#define GEOFENCE_JUMP_DEFAULT_KM 25.0   // `filter geo jump on`
+#define GEOFENCE_JUMP_MIN_KM     10.0
+#define GEOFENCE_JUMP_MAX_KM     300.0
 
 #include "GeoFenceHttps.h"  // ESP32 observer builds only; needs the defines above
 
 static const char GEOFENCE_HELP[] =
-    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|prefix|list|update|url [<url>|default]]";
+    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|jump [on|off|<km>]|prefix|list|update|url]";
 static const char GEOFENCE_PREFIX_HELP[] = "> filter geo prefix [add <hex>[:2|:3] ...|remove <hex> ...|clear|list [page]]";
 static const char GEOFENCE_SAVE_ERROR[] = "> Geo: error could not save settings";
 
@@ -68,15 +71,19 @@ struct GeoFencePrefs {
   double lat = 0, lon = 0, radius_km = 0;  // radius 0 = no circle set yet
   char channels[GEOFENCE_CHANNEL_COUNT][GEOFENCE_NAME_SIZE] = {{'P', 'u', 'b', 'l', 'i', 'c', '\0'}};
   char url[GEOFENCE_URL_SIZE] = GEOFENCE_DEFAULT_URL;  // where the list is fetched from
+  double jump_km = 0;  // impossible jump between two hops (GeoFence::classifyWithJump), 0 = off
 };
 
 // Settings file: "GEOF", version (2), enabled, lat/lon (i32 microdegrees),
 // radius (u32 metres), channel count, each name NUL-terminated, then the list
-// URL NUL-terminated (version 2; a version-1 file gets the default URL).
+// URL NUL-terminated (version 2; a version-1 file gets the default URL). Behind
+// the URL, since v1.19.0.11: the jump distance (u32 metres). Still version 2: older
+// firmware ignores what follows the URL, and would refuse a version 3 and lose the
+// circle; a file without it means off.
 namespace GeoFencePrefsCodec {
 
 static const uint8_t VERSION = 2;
-static const size_t MAX_SIZE = 4 + 1 + 1 + 12 + 1 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE + GEOFENCE_URL_SIZE;
+static const size_t MAX_SIZE = 4 + 1 + 1 + 12 + 1 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE + GEOFENCE_URL_SIZE + 4;
 
 inline void put32(uint8_t* p, uint32_t v) {
   for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
@@ -105,6 +112,7 @@ inline size_t encode(const GeoFencePrefs& prefs, uint8_t* out) {
   memcpy(out + n, prefs.url, url_len);
   n += url_len;
   out[n++] = '\0';
+  put32(out + n, (uint32_t)lround(prefs.jump_km * 1000)); n += 4;
   return n;
 }
 
@@ -138,6 +146,12 @@ inline bool decode(const uint8_t* data, size_t len, GeoFencePrefs* out) {
     memcpy(p.url, data + start, url_len);
     p.url[url_len] = '\0';
     if (!GeoFenceFetch::validBaseUrl(p.url)) return false;
+    pos++;
+    if (len - pos >= 4) {
+      double km = GeoFence::readU32(data + pos) / 1000.0;
+      // out of range: off, without giving up the circle
+      if (km >= GEOFENCE_JUMP_MIN_KM && km <= GEOFENCE_JUMP_MAX_KM) p.jump_km = km;
+    }
   }
   *out = p;
   return true;
@@ -155,6 +169,7 @@ class GeoFenceFilter {
     uint32_t judged = 0;   // ... of which at least one hop could be placed
     uint32_t inside = 0;   // ... of which started inside: dropped (or would be, in dry run)
     uint32_t heading_out = 0;  // ... of those, dropped because the route heads out of the circle
+    uint32_t jump = 0;         // ... of those, dropped because the path behind an impossible jump starts inside
   };
 
   struct Key {
@@ -653,7 +668,7 @@ class GeoFenceFilter {
     GeoFence::Result r;
     if (usingFullList()) {
       GeoFence::Circle circle{_prefs.lat, _prefs.lon, _prefs.radius_km};
-      r = GeoFence::classify(packet->path, hash_size, hops, _list, circle);
+      r = GeoFence::classify(packet->path, hash_size, hops, _list, circle, _prefs.jump_km);
     } else {
       r = GeoFence::classifyWith(packet->path, hash_size, hops, GeoFencePrefix::Lookup(_prefixes));
     }
@@ -661,6 +676,7 @@ class GeoFenceFilter {
     if (!r.inside) return false;
     _cnt.inside++;
     if (r.heading_out) _cnt.heading_out++;
+    if (r.jump) _cnt.jump++;
     return true;
   }
 
@@ -882,6 +898,8 @@ class GeoFenceFilter {
     } else if (n == 1 && strcmp(sub, "off") == 0) {
       _prefs.enabled = false;
       snprintf(reply, size, save(fs) ? "> Geo: off" : GEOFENCE_SAVE_ERROR);
+    } else if (strcmp(sub, "jump") == 0) {
+      handleJump(fs, args + 1, n - 1, reply, size);
     } else if (strcmp(sub, "prefix") == 0) {
       snprintf(reply, size, "%s", GEOFENCE_PREFIX_HELP);  // Filter.cpp routes the full line to handlePrefixCommand
     } else if (!_full_list && (strcmp(sub, "list") == 0 || strcmp(sub, "update") == 0 || strcmp(sub, "url") == 0)) {
@@ -946,6 +964,34 @@ class GeoFenceFilter {
   }
 
  private:
+  // `filter geo jump [on|off|<km>]`
+  template <typename FS>
+  void handleJump(FS* fs, const char* const* args, int n, char* reply, size_t size) {
+    if (!_full_list) {
+      snprintf(reply, size, "> Geo: jump not supported on this build");
+      return;
+    }
+    if (n == 1) {
+      double km = 0;
+      if (strcmp(args[0], "on") == 0) {
+        km = _prefs.jump_km > 0 ? _prefs.jump_km : GEOFENCE_JUMP_DEFAULT_KM;
+      } else if (strcmp(args[0], "off") != 0 && !parseNumber(args[0], GEOFENCE_JUMP_MIN_KM, GEOFENCE_JUMP_MAX_KM, &km)) {
+        snprintf(reply, size, "> Geo: error use jump on, off or %g-%g km", GEOFENCE_JUMP_MIN_KM, GEOFENCE_JUMP_MAX_KM);
+        return;
+      }
+      _prefs.jump_km = km;
+      if (!save(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
+    } else if (n != 0) {
+      snprintf(reply, size, "%s", GEOFENCE_HELP);
+      return;
+    }
+    if (_prefs.jump_km > 0) snprintf(reply, size, "> Geo: jump %gkm, dropped %lu", _prefs.jump_km, (unsigned long)_cnt.jump);
+    else snprintf(reply, size, "> Geo: jump off");
+  }
+
   template <typename FS>
   void handleChannel(FS* fs, const char* const* args, int n, char* reply, size_t size) {
     if (n == 0 || (n == 1 && strcmp(args[0], "list") == 0)) {

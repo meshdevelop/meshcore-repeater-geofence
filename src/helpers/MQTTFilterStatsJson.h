@@ -431,6 +431,10 @@ namespace MQTTFilterStatsJson {
       geo["judged"] = v.geo_judged;
       geo["dropped"] = v.geo_dropped;           // also in totals.geo
       geo["heading_out"] = v.geo_heading_out;   // part of dropped
+      if (v.geo_jump_km > 0 || v.geo_jump) {    // only when used
+        geo["jump_km"] = v.geo_jump_km;
+        geo["jump"] = v.geo_jump;               // part of dropped
+      }
     }
   }
 }

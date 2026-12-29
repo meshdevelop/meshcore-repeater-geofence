@@ -644,6 +644,124 @@ TEST(GeoFenceHeadingOut, NeverWithThePrefixList) {
   EXPECT_FALSE(r.inside);
 }
 
+// Made-up hops in front (spam of 29 Dec 2026): 3 to 5 repeaters from one area
+// elsewhere, then the real path from 8BF0 or C337 in Amsterdam. Routes and
+// locations from that evening.
+
+namespace {
+
+std::vector<Rep> jumpReps() {
+  return {
+      {"8bf052", 52.36133, 4.85198},  {"c33711", 52.34840, 4.81731},  // where it really enters
+      {"5dda01", 52.36, 4.93},        {"cce501", 52.37, 4.91},
+      {"333601", 52.376, 5.219},      {"1d3101", 52.52, 5.80},
+      {"9a7101", 53.20, 5.80},        {"2be401", 53.16, 5.76},        {"75af01", 53.14, 5.70},   // ~105 km
+      {"c9ea01", 52.56, 4.67},        {"28cf01", 52.53, 4.70},        {"913301", 52.565, 4.99},  // ~20 km
+      {"aaaa01", 52.36, 4.92},        {"aaaa02", 53.15, 5.75},        // same 2 bytes here and there
+      {"100001", 52.10, 5.10},        {"200001", 52.22, 5.00},        // Utrecht, on the way in
+      {"cb9401", 53.10, 6.10},
+  };
+}
+
+Result judgeJump(const ListFixture& f, const std::string& hex, double jump_km, uint8_t hash_size = 2) {
+  Path p = path(hex, hash_size);
+  return classify(p.bytes.data(), p.hash_size, p.count, f.list, Circle{AMS_LAT, AMS_LON, 15}, jump_km);
+}
+
+}  // namespace
+
+TEST(GeoFenceJump, MadeUpHopsFarAwayAreSkipped) {
+  ListFixture f(jumpReps());
+  for (const char* route : {"9a712be475af8bf05dda33361d31", "9a712be475afc3375dda33361d31"}) {
+    Result r = judgeJump(f, route, 25);
+    EXPECT_TRUE(r.inside) << route;
+    EXPECT_TRUE(r.jump) << route;
+    EXPECT_FALSE(r.heading_out);
+    EXPECT_EQ(r.vote_hop[0], 3) << route;  // counted from the start of the path
+  }
+}
+
+TEST(GeoFenceJump, OffKeepsThemAsBefore) {
+  ListFixture f(jumpReps());
+  Result r = judgeJump(f, "9a712be475af8bf05dda33361d31", 0);
+  EXPECT_FALSE(r.inside);
+  EXPECT_FALSE(r.jump);
+}
+
+TEST(GeoFenceJump, ALaterLongLinkDoesNotHideIt) {
+  ListFixture f(jumpReps());
+  // LOIC to CB94 is ~70 km too; only judging behind the last jump would miss it
+  Result r = judgeJump(f, "9a712be475af8bf05dda33361d31cb94", 25);
+  EXPECT_TRUE(r.jump);
+}
+
+TEST(GeoFenceJump, AJumpThatEndsOutsideIsKept) {
+  ListFixture f(jumpReps());
+  Result r = judgeJump(f, "100020001d31cb94", 25);
+  EXPECT_FALSE(r.inside);
+  EXPECT_FALSE(r.jump);
+}
+
+TEST(GeoFenceJump, NormalRouteIntoTheCircleIsKept) {
+  ListFixture f(jumpReps());
+  // 1000 to 2000 to CCE5: ~15 and ~18 km
+  EXPECT_FALSE(judgeJump(f, "10002000cce55dda", 25).inside);
+}
+
+TEST(GeoFenceJump, NeedsTwoHopsBeforeIt) {
+  ListFixture f(jumpReps());
+  EXPECT_FALSE(judgeJump(f, "9a711d3133368bf0", 100).inside);
+  EXPECT_FALSE(judgeJump(f, "9a718bf033361d31", 25).jump);  // hop 1 alone may be wrong on the map
+}
+
+TEST(GeoFenceJump, SharedHashCountsAsTheNearestOne) {
+  ListFixture f(jumpReps());
+  // AAAA is either near 75AF or in Amsterdam: no step here is impossible for sure
+  EXPECT_FALSE(judgeJump(f, "9a7175afaaaa8bf05dda", 25).jump);
+}
+
+TEST(GeoFenceJump, UnknownHopsStretchTheDistance) {
+  ListFixture f(jumpReps());
+  EXPECT_TRUE(judgeJump(f, "9a7175afdead8bf05dda", 25).jump);    // ~105 km over 2 steps
+  EXPECT_FALSE(judgeJump(f, "9a7175afdead8bf05dda", 60).jump);   // up to 120 km is allowed
+  EXPECT_TRUE(judgeJump(f, "9a7175af8bf05dda", 60).jump);
+}
+
+TEST(GeoFenceJump, AlreadyInsideIsNotAJump) {
+  ListFixture f(jumpReps());
+  Result r = judgeJump(f, "8bf05ddacce53336", 25);
+  EXPECT_TRUE(r.inside);
+  EXPECT_FALSE(r.jump);
+}
+
+TEST(GeoFenceJump, ThreeByteHashes) {
+  ListFixture f(jumpReps());
+  // a unique 3-byte hop 1 far away would decide alone: keep
+  EXPECT_FALSE(judgeJump(f, "9a71012be40175af018bf0525dda01", 0, 3).inside);
+  EXPECT_TRUE(judgeJump(f, "9a71012be40175af018bf0525dda01", 25, 3).jump);
+}
+
+TEST(GeoFenceJump, OddPathsAreSafe) {
+  ListFixture f(jumpReps());
+  EXPECT_FALSE(judgeJump(f, "", 25).inside);
+  EXPECT_FALSE(judgeJump(f, "8bf0", 25, 1).inside);
+  EXPECT_FALSE(judgeJump(f, "deadbeefdead", 25).inside);
+  Path p = path("9a71", 2);
+  EXPECT_FALSE(classify(nullptr, 2, 5, f.list, Circle{AMS_LAT, AMS_LON, 15}, 25).inside);
+  EXPECT_FALSE(classify(p.bytes.data(), 2, 0, f.list, Circle{AMS_LAT, AMS_LON, 15}, 25).inside);
+}
+
+TEST(GeoFenceJump, DoesNothingWithThePrefixList) {
+  GeoFencePrefix::List prefixes;
+  bool added = false;
+  prefixes.add({{0x8b, 0xf0, 0x52}, 0}, &added);
+  prefixes.add({{0x5d, 0xda, 0x01}, 0}, &added);
+  Path p = path("9a712be475af8bf05dda", 2);
+  Result r = classifyWithJump(p.bytes.data(), 2, p.count, GeoFencePrefix::Lookup(prefixes), 25);
+  EXPECT_FALSE(r.inside);
+  EXPECT_FALSE(r.jump);
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

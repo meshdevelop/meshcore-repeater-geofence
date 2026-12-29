@@ -198,6 +198,13 @@ TEST(GeoFenceMqtt, PublishesTheBlockAndTheTotal) {
   EXPECT_EQ(g["judged"].as<uint32_t>(), 300u);
   EXPECT_EQ(g["dropped"].as<uint32_t>(), 12u);
   EXPECT_EQ(g["heading_out"].as<uint32_t>(), 3u);  // part of dropped
+  EXPECT_TRUE(g["jump_km"].isNull());               // off: not mentioned
+  EXPECT_TRUE(g["jump"].isNull());
+  v.geo_jump_km = 25;
+  v.geo_jump = 7;
+  deserializeJson(doc, render(v));
+  EXPECT_EQ(doc["geo"]["jump_km"].as<double>(), 25.0);
+  EXPECT_EQ(doc["geo"]["jump"].as<uint32_t>(), 7u);
 }
 
 TEST(GeoFenceMqtt, AllChannelsOnlyWhenSet) {
@@ -263,7 +270,8 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
   v.geo_fetch = "unsupported";
   v.geo_fetch_age_s = 2147483647;
   v.geo_fetch_detail = "new list unknown format 0123456789012";  // 39 chars, the buffer's limit
-  v.geo_checked = v.geo_judged = v.geo_dropped = v.geo_heading_out = 4294967295u;
+  v.geo_checked = v.geo_judged = v.geo_dropped = v.geo_heading_out = v.geo_jump = 4294967295u;
+  v.geo_jump_km = 299.9f;
   size_t with = render(v).size();
   printf("worst-case filter payload: %u bytes without, %u with the geofence (buffer %u)\n", (unsigned)without,
          (unsigned)with, (unsigned)PUBLISH_BUFFER);

@@ -243,4 +243,6 @@ struct MQTTFilterStatsView {
   const char* geo_fetch_detail = nullptr; // why it failed or waits
   uint32_t geo_checked = 0, geo_judged = 0, geo_dropped = 0;
   uint32_t geo_heading_out = 0;           // part of geo_dropped: the route heads out of the circle
+  float    geo_jump_km = 0;               // `filter geo jump`, 0 = off
+  uint32_t geo_jump = 0;                  // part of geo_dropped: made-up hops in front, found by an impossible jump
 };

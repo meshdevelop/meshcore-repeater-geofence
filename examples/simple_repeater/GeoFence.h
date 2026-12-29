@@ -36,6 +36,8 @@
 //   each next one, each on a single location, lies further from the centre:
 //   the route heads out of the circle, and the packet is dropped. Needs
 //   coordinates, so not with the prefix list.
+// - Impossible jump (classifyWithJump(), off unless a distance is set): made-up
+//   hops in front of the real path. See there.
 // - 1-byte paths are not judged: with thousands of repeaters a 1-byte hash
 //   matches some in any area by chance.
 
@@ -198,6 +200,7 @@ struct Result {
   bool inside = false;           // drop: the path starts inside the circle
   bool decided_by_hop1 = false;  // a unique 3-byte hop 1 decided alone
   bool heading_out = false;      // dropped because the route heads out of the circle, not by majority
+  bool jump = false;             // dropped because the path behind an impossible jump starts inside
   uint8_t votes = 0;
   uint8_t inside_votes = 0;
   int8_t vote_hop[VOTE_HOPS] = {-1, -1, -1};  // 0-based hop index per vote
@@ -375,10 +378,63 @@ Result classifyWith(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, c
   return res;
 }
 
+// Made-up hops in front of the real path: a sender can write the start of the
+// path itself, e.g. repeaters from an area 100 km away (spam of 29 Dec 2026). The
+// step from there to where the packet really entered is one no radio link makes.
+// So when the path as a whole is kept, it is judged again from the hop behind
+// each step longer than `jump_km`; one that starts inside the circle drops it.
+//
+// - The step is between two consecutive hops with known locations, measured
+//   between their nearest candidates: when in doubt it is short. Hops without a
+//   location in between each allow another jump_km.
+// - At least JUMP_MIN_HOPS hops come before it, so one repeater with a wrong
+//   location on the map does not make a jump right behind hop 1.
+// - Every jump is tried, not only the last: a genuine long link further on would
+//   hide the made-up part.
+// Needs coordinates, so it does nothing with the prefix list. jump_km 0 = off.
+static const int JUMP_MIN_HOPS = 2;
+
+template <typename Lookup>
+Result classifyWithJump(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, const Lookup& lk, double jump_km) {
+  Result whole = classifyWith(path, hash_size, hop_count, lk);
+  if (whole.inside || !(jump_km > 0) || !lk.located()) return whole;
+  if (path == nullptr || hash_size < 2 || hash_size > PREFIX_LEN || !lk.ready()) return whole;
+  if (hop_count > MAX_HOPS) hop_count = MAX_HOPS;
+
+  Candidate prev[MAX_CANDIDATES];
+  int prev_n = 0, prev_hop = -1;
+  for (int h = 0; h < hop_count; h++) {
+    Candidate here[MAX_CANDIDATES];
+    int n = lk.candidates(path + (size_t)h * hash_size, hash_size, here, MAX_CANDIDATES);
+    if (n <= 0) continue;
+    if (prev_hop >= 0 && h >= JUMP_MIN_HOPS) {
+      double nearest = INFINITY;
+      for (int a = 0; a < prev_n; a++) {
+        for (int b = 0; b < n; b++) {
+          double d = lk.distance(prev[a], here[b]);
+          if (d < nearest) nearest = d;
+        }
+      }
+      if (nearest > jump_km * (h - prev_hop)) {
+        Result rest = classifyWith(path + (size_t)h * hash_size, hash_size, (uint8_t)(hop_count - h), lk);
+        if (rest.inside) {
+          for (int i = 0; i < rest.votes && i < VOTE_HOPS; i++) rest.vote_hop[i] = (int8_t)(rest.vote_hop[i] + h);
+          rest.jump = true;
+          return rest;
+        }
+      }
+    }
+    memcpy(prev, here, sizeof(prev[0]) * (size_t)n);
+    prev_n = n;
+    prev_hop = h;
+  }
+  return whole;
+}
+
 // The full list and a circle.
 inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, const LocationList& list,
-                       const Circle& circle) {
-  return classifyWith(path, hash_size, hop_count, FullListLookup(list, circle));
+                       const Circle& circle, double jump_km = 0) {
+  return classifyWithJump(path, hash_size, hop_count, FullListLookup(list, circle), jump_km);
 }
 
 }  // namespace GeoFence

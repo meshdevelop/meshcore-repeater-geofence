@@ -699,6 +699,8 @@ filter whitelist on
 - `filter geo url [<url>|default]` — where the list is downloaded from
 - `filter geo channel [list]`
 - `filter geo channel add|remove <Public|#name|*>`
+- `filter geo jump` — made-up hops in front of the path: the distance, and drops
+- `filter geo jump on|off|<km>` — off by default; `on` is 25 km
 - `filter geo prefix` — the prefix list: entries, limit, CRC
 - `filter geo prefix add <hex>[:2|:3] ...` — add (or change the flag of) prefixes
 - `filter geo prefix remove <hex> ...`
@@ -709,11 +711,13 @@ filter whitelist on
 **Parameters:**
 - `lat`, `lon`: the centre, decimal degrees.
 - `km`: the radius, `0.1`–`500`.
+- `km` for `jump`: the longest believable step between two hops, `10`–`300`.
 - `*`: every group text, whatever its channel (private ones included); the named channels stay in the list, but make no difference while `*` is there.
 - `url`: an `https://` base URL holding `version.txt` and `repeaters.bin`; default `https://meshdevelop.github.io/meshcore-repeater-locations`.
 - `hex`: a repeater's 3-byte prefix, 6 hex digits. `:2` marks a prefix that a repeater outside the circle shares on its first 2 bytes, `:3` on all 3. Ready-made lines for the Amsterdam circle: `load.txt` and `from-<crc>.txt` updates under `geo/amsterdam-15/` at https://meshdevelop.github.io/meshcore-repeater-locations/; for another circle, generate them with `scripts/geo_prefix_cmds.py`.
 
 **Replies:**
+- `filter geo jump` → `> Geo: jump 25km, dropped 3`, or `> Geo: jump off`; out of range → `> Geo: error use jump on, off or 10-300 km`; without the full list → `> Geo: jump not supported on this build`
 - `filter geo prefix` → `> Geo: prefix list 3 of 256, crc 16f40913`
 - `filter geo prefix add ...` → `> Geo: prefix list 3 of 256, added 3` (`, changed 1` when a flag changed)
 - `filter geo prefix remove ...` → `> Geo: prefix list 2 of 256, removed 1` (`, not listed 1` for prefixes that weren't)

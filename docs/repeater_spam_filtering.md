@@ -95,7 +95,7 @@ The geofence hooks into DMC's filter: it follows `filter on/off` and `filter dry
 
 ### Geofence: recognising spam by where it enters the mesh
 
-**The problem.** A spammer can pick any sender name and any text, so sender and text rules are easy to dodge. The path says more: every repeater that relays a packet adds its own ID, so the first hops normally show where the packet entered the mesh. A sender can put made-up hops in front, though. The spam seen so far mostly uses IDs of repeaters around Amsterdam for that, so the geofence recognises it all the same.
+**The problem.** A spammer can pick any sender name and any text, so sender and text rules are easy to dodge. The path says more: every repeater that relays a packet adds its own ID, so the first hops normally show where the packet entered the mesh. A sender can put made-up hops in front, though. Until 29 December 2026 the spam mostly used IDs of repeaters around Amsterdam for that, so the geofence recognised it all the same. Since then it starts with repeaters from elsewhere; [`filter geo jump`](#made-up-hops-from-elsewhere-the-impossible-jump) finds the real start.
 
 **What it does.** The geofence looks up the first hops of a group text's path in a list of repeater locations, and drops the message when it started inside a circle you set.
 
@@ -139,6 +139,26 @@ python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
 
 Details in `docs/packet_filter_reference.md`, under "The prefix list".
 
+### Made-up hops from elsewhere: the impossible jump
+
+*In this fork from v1.19.0.11, Heltec V4 only. Off by default.*
+
+Since 29 December 2026 the spammer puts 3 to 5 repeaters from a random area in front of the path, a different area for almost every message. Then the real path follows, and that still starts in Amsterdam. A message then seems to go from Limburg to Amsterdam in one hop, which no radio link does.
+
+```
+filter geo jump on              # steps of more than 25 km per hop
+filter geo jump                 # distance, and how many it dropped
+filter geo jump 40              # another distance (10-300 km)
+filter geo jump off
+```
+
+After such a jump, the geofence judges the path again from the hop behind it. Only messages that then start inside your circle are dropped; a real message with a strange jump somewhere else is still relayed. In doubt, for example when several repeaters share an ID, the shortest possible distance counts.
+
+- **Tested** on 583 channel messages of 28 and 29 December: all 12 spam messages dropped. That is one evening of spam, so keep an eye on it.
+- **The price:** 18 ordinary messages had the same kind of made-up path and are dropped too. The spammer probably resends messages of others. None of the other 553 were dropped.
+- **What it misses:** made-up hops close to the circle, or repeaters that are not on the map.
+- `filter forged` does not help against this: the hops keep changing.
+
 ### Geofence or made-up hops?
 
 Both look at the first hops of a channel message, but they ask a different question. The geofence asks: *does this message seem to start in this area?* `filter forged` asks: *does this message look like that one spammer?*
@@ -149,7 +169,7 @@ Both look at the first hops of a channel message, but they ask a different quest
 | Catches | Every group text that starts inside the circle | Only spam that starts with hops from the list |
 | Real messages from that area | Dropped too | Nearly all relayed |
 | Spammer picks other hops inside the circle | Keeps working | Stops working until the list is replaced |
-| Spammer picks hops outside the circle | Misses it | Works if those hops are on the list |
+| Spammer picks hops outside the circle | Misses it, unless [`filter geo jump`](#made-up-hops-from-elsewhere-the-impossible-jump) is on | Works if those hops are on the list |
 | Paths | 2- and 3-byte | 2-byte with DMC's list; 3-byte only if you add 3-byte hashes |
 | Applies to | Group texts | Group texts and group data |
 
@@ -217,6 +237,7 @@ filter hops 2 16
 filter hops 3 16
 filter hops 8 16
 filter geo <lat> <lon> <km>     # Heltec build only
+filter geo jump on              # Heltec build only
 filter loop on
 ```
 

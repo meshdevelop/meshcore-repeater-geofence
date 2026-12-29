@@ -145,7 +145,7 @@ TEST(GeoFencePrefsCodec, RejectsBadFiles) {
   out.radius_km = 99;
 
   EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, 10, &out));       // short
-  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - 1, &out));  // url not terminated
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - 5, &out));  // url not terminated (4 bytes of jump follow it)
   uint8_t b[GeoFencePrefsCodec::MAX_SIZE];
   memcpy(b, buf, len);
   b[0] = 'X';
@@ -529,6 +529,81 @@ TEST_F(GeoFilterTest, HeadingOutCountsAsAGeofenceDrop) {
   EXPECT_EQ(filter.geo().counters().heading_out, 1u);
   filter.resetStats();
   EXPECT_EQ(filter.geo().counters().inside, 0u);
+}
+
+// --- filter geo jump: made-up hops in front of the path ----------------------------
+
+TEST(GeoFencePrefsCodec, JumpDistance) {
+  GeoFencePrefs p;
+  p.radius_km = 15;
+  p.jump_km = 27.5;
+  uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
+  size_t len = GeoFencePrefsCodec::encode(p, buf);
+  EXPECT_EQ(buf[4], 2);  // older firmware must still read the file
+  GeoFencePrefs q;
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
+  EXPECT_NEAR(q.jump_km, 27.5, 1e-3);
+  // a file from before the setting: off, the rest intact
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len - 4, &q));
+  EXPECT_EQ(q.jump_km, 0);
+  EXPECT_NEAR(q.radius_km, 15, 1e-3);
+  // nonsense: off, the rest intact
+  memset(buf + len - 4, 0xff, 4);
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
+  EXPECT_EQ(q.jump_km, 0);
+  EXPECT_NEAR(q.radius_km, 15, 1e-3);
+}
+
+TEST(GeoFencePrefsCodec, LargestFileFits) {
+  GeoFencePrefs p;
+  p.jump_km = 300;
+  for (auto& ch : p.channels) { memset(ch, 'a', sizeof(ch) - 1); ch[0] = '#'; ch[sizeof(ch) - 1] = '\0'; }
+  memset(p.url, 'a', sizeof(p.url) - 1);
+  memcpy(p.url, "https://", 8);
+  p.url[sizeof(p.url) - 1] = '\0';
+  uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
+  EXPECT_EQ(GeoFencePrefsCodec::encode(p, buf), GeoFencePrefsCodec::MAX_SIZE);
+}
+
+TEST_F(GeoFilterTest, JumpCommand) {
+  EXPECT_EQ(run("filter geo jump"), "> Geo: jump off");
+  EXPECT_EQ(run("filter geo jump on"), "> Geo: jump 25km, dropped 0");
+  EXPECT_EQ(run("filter geo jump 40"), "> Geo: jump 40km, dropped 0");
+  EXPECT_EQ(run("filter geo jump on"), "> Geo: jump 40km, dropped 0");  // keeps the distance
+  for (const char* bad : {"filter geo jump 9", "filter geo jump 301", "filter geo jump far", "filter geo jump nan"})
+    EXPECT_EQ(run(bad), "> Geo: error use jump on, off or 10-300 km") << bad;
+  EXPECT_EQ(run("filter geo jump 40 50"), GEOFENCE_HELP);
+  EXPECT_EQ(run("filter geo jump"), "> Geo: jump 40km, dropped 0");
+
+  Filter again{acl, clock};  // after a reboot
+  ASSERT_TRUE(again.load(&fs));
+  EXPECT_EQ(run(again, "filter geo jump"), "> Geo: jump 40km, dropped 0");
+  EXPECT_EQ(run("filter geo jump off"), "> Geo: jump off");
+
+  filter.geo().setFullListSupported(false);
+  EXPECT_EQ(run("filter geo jump on"), "> Geo: jump not supported on this build");
+}
+
+TEST_F(GeoFilterTest, JumpDropsMadeUpHopsInFront) {
+  installList(testList());
+  run("filter on");
+  run("filter geo 52.37 4.9 15");
+  // two hops in Groningen, then Amsterdam: ~145 km in one step
+  mesh::Packet p = groupText("Public", {0xcc, 0x01, 0xcc, 0x02, 0xaa, 0x01}, 2);
+  EXPECT_TRUE(forwards(p));  // off by default
+  run("filter geo jump on");
+  EXPECT_FALSE(forwards(p));
+  EXPECT_EQ(run("filter geo jump"), "> Geo: jump 25km, dropped 1");
+  EXPECT_EQ(filter.geo().counters().inside, 1u);
+  EXPECT_FALSE(forwards(groupText("Public", PATH_AMS, 2)));  // a plain geofence drop
+  EXPECT_EQ(filter.geo().counters().inside, 2u);
+  EXPECT_EQ(filter.geo().counters().jump, 1u);
+  EXPECT_TRUE(forwards(groupText("#other", {0xcc, 0x01, 0xcc, 0x02, 0xaa, 0x01}, 2)));  // channel not listed
+  run("filter dryrun on");
+  EXPECT_TRUE(forwards(p));
+  EXPECT_EQ(filter.geo().counters().jump, 2u);
+  filter.resetStats();
+  EXPECT_EQ(filter.geo().counters().jump, 0u);
 }
 
 int main(int argc, char** argv) {

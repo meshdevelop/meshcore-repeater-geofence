@@ -95,7 +95,7 @@ De geofence haakt in op het filter van DMC: hij volgt `filter on/off` en `filter
 
 ### Geofence: spam herkennen aan waar die het mesh binnenkomt
 
-**Het probleem.** Een spammer kan elke afzendernaam en elke tekst kiezen, dus afzender- en tekstregels zijn makkelijk te omzeilen. Het pad zegt meer: elke repeater die een pakket doorstuurt, voegt zijn eigen ID toe, dus de eerste hops laten normaal zien waar het pakket het mesh binnenkwam. Een afzender kan er wel verzonnen hops voor zetten. De spam die tot nu toe is gezien, gebruikt daarvoor vooral ID's van repeaters rond Amsterdam, dus de geofence herkent die toch.
+**Het probleem.** Een spammer kan elke afzendernaam en elke tekst kiezen, dus afzender- en tekstregels zijn makkelijk te omzeilen. Het pad zegt meer: elke repeater die een pakket doorstuurt, voegt zijn eigen ID toe, dus de eerste hops laten normaal zien waar het pakket het mesh binnenkwam. Een afzender kan er wel verzonnen hops voor zetten. Tot 29 december 2026 gebruikte de spam daarvoor vooral ID's van repeaters rond Amsterdam, dus de geofence herkende die toch. Sindsdien begint het pad met repeaters van elders; [`filter geo jump`](#verzonnen-hops-van-elders-de-onmogelijke-sprong) vindt het echte begin.
 
 **Wat hij doet.** De geofence zoekt de eerste hops van het pad van een groepsbericht op in een lijst met repeaterlocaties, en houdt het bericht tegen als het binnen een cirkel begon die jij instelt.
 
@@ -139,6 +139,26 @@ python3 scripts/geo_prefix_cmds.py repeaters.csv 52.37 4.90 15
 
 Details in `docs/packet_filter_reference.md`, onder "The prefix list".
 
+### Verzonnen hops van elders: de onmogelijke sprong
+
+*In deze fork vanaf v1.19.0.11, alleen op de Heltec V4. Staat standaard uit.*
+
+Sinds 29 december 2026 zet de spammer 3 tot 5 repeaters uit een willekeurig gebied vooraan in het pad, bij bijna elk bericht een ander gebied. Daarna volgt het echte pad, en dat begint nog steeds in Amsterdam. Een bericht lijkt dan in één hop van Limburg naar Amsterdam te gaan, en dat kan geen enkele radioverbinding.
+
+```
+filter geo jump on              # sprongen van meer dan 25 km per hop
+filter geo jump                 # de afstand, en hoeveel er is tegengehouden
+filter geo jump 40              # een andere afstand (10-300 km)
+filter geo jump off
+```
+
+Na zo'n sprong beoordeelt de geofence het pad opnieuw, vanaf de hop erachter. Alleen berichten die dan binnen jouw cirkel beginnen, worden tegengehouden; een echt bericht met ergens anders een vreemde sprong gaat gewoon door. Bij twijfel, bijvoorbeeld als meerdere repeaters dezelfde ID delen, telt de kortst mogelijke afstand.
+
+- **Getest** op 583 kanaalberichten van 28 en 29 december: alle 12 spamberichten tegengehouden. Dat is één avond spam, dus houd het in de gaten.
+- **De prijs:** 18 gewone berichten hadden hetzelfde soort verzonnen pad en worden ook tegengehouden. Waarschijnlijk stuurt de spammer berichten van anderen opnieuw uit. Van de andere 553 werd er geen enkel tegengehouden.
+- **Wat het mist:** verzonnen hops dicht bij de cirkel, of repeaters die niet op de kaart staan.
+- `filter forged` helpt hier niet tegen: de hops zijn steeds anders.
+
 ### Geofence of verzonnen hops?
 
 Beide kijken naar de eerste hops van een kanaalbericht, maar ze stellen een andere vraag. De geofence vraagt: *lijkt dit bericht in dit gebied te beginnen?* `filter forged` vraagt: *lijkt dit bericht op die ene spammer?*
@@ -149,7 +169,7 @@ Beide kijken naar de eerste hops van een kanaalbericht, maar ze stellen een ande
 | Vangt | Elk groepsbericht dat binnen de cirkel begint | Alleen spam die begint met hops van de lijst |
 | Echte berichten uit dat gebied | Worden ook tegengehouden | Gaan bijna allemaal door |
 | Spammer kiest andere hops binnen de cirkel | Blijft werken | Werkt niet meer tot de lijst is vervangen |
-| Spammer kiest hops buiten de cirkel | Mist de spam | Werkt als die hops op de lijst staan |
+| Spammer kiest hops buiten de cirkel | Mist de spam, tenzij [`filter geo jump`](#verzonnen-hops-van-elders-de-onmogelijke-sprong) aan staat | Werkt als die hops op de lijst staan |
 | Paden | 2 en 3 bytes | 2 bytes met de lijst van DMC; 3 bytes alleen als je zelf 3-byte hashes toevoegt |
 | Geldt voor | Groepsberichten | Groepsberichten en groepsdata |
 
@@ -217,6 +237,7 @@ filter hops 2 16
 filter hops 3 16
 filter hops 8 16
 filter geo <lat> <lon> <km>     # alleen de Heltec-build
+filter geo jump on              # alleen de Heltec-build
 filter loop on
 ```
 

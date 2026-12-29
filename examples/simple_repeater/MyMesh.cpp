@@ -2748,6 +2748,8 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
     v.geo_judged = g.counters().judged;
     v.geo_dropped = g.counters().inside;
     v.geo_heading_out = g.counters().heading_out;
+    v.geo_jump_km = (float)g.prefs().jump_km;
+    v.geo_jump = g.counters().jump;
   }
 #endif
 
