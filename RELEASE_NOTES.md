@@ -4,6 +4,18 @@ What changed in each release of this fork, newest first. The "rmb build" workflo
 puts the section of the version it releases at the top of the release notes on
 GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
+## v1.19.0.12
+
+**After updating, switch the new rule on:** `filter geo run on`. It is off by default, and needs the geofence to be on.
+
+- **New: `filter geo run`,** for the spam that looks almost real. During a spam run, the repeater drops every channel message that came through your geofence circle, until the run is over. A run is on while spam rules dropped 10 messages in 10 minutes, or 20 messages came through the circle in 30 minutes. It works on Public only, unless you add channels: `filter geo run channel add #nl`. `filter geo run` shows whether a run is going on.
+- **What to expect:** on two days of messages, 11 of 1,063 spam messages were missed instead of 26. The price is real messages through that area during a run: 8 more were dropped. It works with the prefix list too.
+- **Also new in the documentation:** how to block the repeater where the spam enters. That needs no new firmware.
+
+**Changed by DMC:** a radio fix (protection against a receiver that gets stuck) now also works with receive power save, `radio.rxps`. With power save off, the default, you should notice nothing. DMC had not tested it on a radio yet.
+
+**MQTT:** the `geo` block has a `run` part (`active`, `dropped`, `runs`) while the new rule is on.
+
 ## v1.19.0.11
 
 **After updating, switch the new rule on:** `filter geo jump on`. It is off by default.
