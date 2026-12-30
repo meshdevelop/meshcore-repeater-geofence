@@ -154,10 +154,45 @@ filter geo jump off
 
 After such a jump, the geofence judges the path again from the hop behind it. Only messages that then start inside your circle are dropped; a real message with a strange jump somewhere else is still relayed. In doubt, for example when several repeaters share an ID, the shortest possible distance counts.
 
-- **Tested** on 583 channel messages of 28 and 29 December: all 12 spam messages dropped. That is one evening of spam, so keep an eye on it.
-- **The price:** 18 ordinary messages had the same kind of made-up path and are dropped too. The spammer probably resends messages of others. None of the other 553 were dropped.
+- **Tested** on 583 channel messages of 28 and 29 December: all 12 spam messages dropped, and 18 messages of others that the spammer had resent with a made-up path and extra spaces at the end. None of the other 553 were dropped.
 - **What it misses:** made-up hops close to the circle, or repeaters that are not on the map.
 - `filter forged` does not help against this: the hops keep changing.
+
+### During a spam run: block the area for a while
+
+*In this fork from v1.19.0.12. Off by default. Needs the geofence to be on; it works with the prefix list too.*
+
+Some spam looks almost real: the made-up start happens to lie close to the circle, so neither the geofence nor the jump rule stops it. But it usually comes in the middle of a lot of spam that *is* recognised. `filter geo run` uses that. A spam run is on while one of these is true:
+
+- **Fast:** 10 or more channel messages were dropped by a spam rule in the last 10 minutes.
+- **Slow:** 20 or more channel messages came through your circle in the last 30 minutes, dropped or not.
+
+As long as it lasts, every message that came through the circle is dropped, wherever it started, on the channels you choose. It ends by itself.
+
+```
+filter geo run on
+filter geo run                          # is a run going on, and how much was dropped
+filter geo run channel add #nl          # Public is already on the list
+filter geo run fast 10 10               # count and minutes
+filter geo run slow 20 30
+filter geo run off
+```
+
+- **Tested** on 2,430 channel messages of 28 to 30 December, 1,063 of them spam: with the geofence, the jump rule and the loop check, 26 spam messages were missed; with the run block added, 11.
+- **The price:** during a run, real messages through the area are lost as well, for up to 30 minutes after it ends. In the same test that was 8 extra.
+- **What it misses:** the first messages of a run, and spam that trickles in slowly.
+
+### Block the repeater where the spam enters
+
+A spammer can make up the start of the path, but not the repeater that really picks up his signal. In December 2026 nearly all of this spam entered through `C337` or `8BF0`, both in Amsterdam:
+
+```
+filter path add c337
+filter path add 8bf0
+filter path first                       # must say: any hop
+```
+
+In the same test this left 1 spam message out of 1,063, at the price of 4 extra real ones. **Mind the price:** it blocks *everything* that floods through those two repeaters, direct messages and adverts included. It stops working when the spammer moves, so check now and then whether you still need it (`filter stats path`), and undo it with `filter path remove`.
 
 ### Geofence or made-up hops?
 

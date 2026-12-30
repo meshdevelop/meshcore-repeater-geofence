@@ -154,10 +154,45 @@ filter geo jump off
 
 Na zo'n sprong beoordeelt de geofence het pad opnieuw, vanaf de hop erachter. Alleen berichten die dan binnen jouw cirkel beginnen, worden tegengehouden; een echt bericht met ergens anders een vreemde sprong gaat gewoon door. Bij twijfel, bijvoorbeeld als meerdere repeaters dezelfde ID delen, telt de kortst mogelijke afstand.
 
-- **Getest** op 583 kanaalberichten van 28 en 29 december: alle 12 spamberichten tegengehouden. Dat is één avond spam, dus houd het in de gaten.
-- **De prijs:** 18 gewone berichten hadden hetzelfde soort verzonnen pad en worden ook tegengehouden. Waarschijnlijk stuurt de spammer berichten van anderen opnieuw uit. Van de andere 553 werd er geen enkel tegengehouden.
+- **Getest** op 583 kanaalberichten van 28 en 29 december: alle 12 spamberichten tegengehouden, plus 18 berichten van anderen die de spammer opnieuw had verstuurd, met een verzonnen pad en extra spaties aan het eind. Van de andere 553 werd er geen enkel tegengehouden.
 - **Wat het mist:** verzonnen hops dicht bij de cirkel, of repeaters die niet op de kaart staan.
 - `filter forged` helpt hier niet tegen: de hops zijn steeds anders.
+
+### Tijdens een spamgolf: het gebied tijdelijk blokkeren
+
+*In deze fork vanaf v1.19.0.12. Staat standaard uit. De geofence moet aan staan; het werkt ook met de prefixlijst.*
+
+Sommige spam lijkt bijna echt: het verzonnen begin ligt dan toevallig dicht bij de cirkel, zodat de geofence en de sprongregel het bericht doorlaten. Maar zulke berichten komen meestal tussen veel spam door die *wel* wordt herkend. Daar maakt `filter geo run` gebruik van. Er is een spamgolf zolang een van deze twee klopt:
+
+- **Snel:** een spamregel hield in de afgelopen 10 minuten 10 of meer kanaalberichten tegen.
+- **Langzaam:** in de afgelopen 30 minuten kwamen 20 of meer kanaalberichten door jouw cirkel, tegengehouden of niet.
+
+Zolang dat duurt, wordt op de kanalen die je kiest elk bericht tegengehouden dat door de cirkel kwam, waar het ook begon. Het stopt vanzelf.
+
+```
+filter geo run on
+filter geo run                          # is er een spamgolf, en hoeveel is er tegengehouden
+filter geo run channel add #nl          # Public staat al op de lijst
+filter geo run fast 10 10               # aantal en minuten
+filter geo run slow 20 30
+filter geo run off
+```
+
+- **Getest** op 2.430 kanaalberichten van 28 tot en met 30 december, waarvan 1.063 spam: met de geofence, de sprongregel en de luscontrole kwamen er 26 spamberichten door, met deze regel erbij nog 11.
+- **De prijs:** tijdens een spamgolf raak je ook echte berichten door dat gebied kwijt, tot maximaal 30 minuten nadat hij voorbij is. In dezelfde test waren dat er 8 extra.
+- **Wat het mist:** de eerste berichten van een golf, en spam die langzaam binnendruppelt.
+
+### Blokkeer de repeater waar de spam binnenkomt
+
+Een spammer kan het begin van het pad verzinnen, maar niet welke repeater zijn signaal echt opvangt. In december 2026 kwam bijna al deze spam binnen via `C337` of `8BF0`, allebei in Amsterdam:
+
+```
+filter path add c337
+filter path add 8bf0
+filter path first                       # hier moet staan: any hop
+```
+
+In dezelfde test bleef er zo 1 van de 1.063 spamberichten over, ten koste van 4 extra echte berichten. **Let op de prijs:** dit blokkeert *alles* wat via die twee repeaters wordt doorgestuurd, dus ook privéberichten en adverts. Het werkt niet meer als de spammer verhuist, dus kijk af en toe of je het nog nodig hebt (`filter stats path`). Met `filter path remove` maak je het ongedaan.
 
 ### Geofence of verzonnen hops?
 
