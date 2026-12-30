@@ -245,4 +245,8 @@ struct MQTTFilterStatsView {
   uint32_t geo_heading_out = 0;           // part of geo_dropped: the route heads out of the circle
   float    geo_jump_km = 0;               // `filter geo jump`, 0 = off
   uint32_t geo_jump = 0;                  // part of geo_dropped: made-up hops in front, found by an impossible jump
+  bool     geo_run_enabled = false;       // `filter geo run`
+  bool     geo_run_active = false;        // a spam run is going on
+  uint32_t geo_run_dropped = 0;           // not part of geo_dropped
+  uint32_t geo_run_count = 0;             // runs since boot
 };

@@ -38,6 +38,7 @@
 #include "GeoFence.h"
 #include "GeoFenceFetch.h"
 #include "GeoFencePrefix.h"
+#include "GeoFenceRun.h"
 
 #if defined(ESP32)
   #include <esp_heap_caps.h>
@@ -62,8 +63,10 @@
 #include "GeoFenceHttps.h"  // ESP32 observer builds only; needs the defines above
 
 static const char GEOFENCE_HELP[] =
-    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|jump [on|off|<km>]|prefix|list|update|url]";
+    "> filter geo [on|off|<lat> <lon> <km>|channel [list|add|remove] <Public|#name|*>|jump [on|off|<km>]|run|prefix|list|update|url]";
 static const char GEOFENCE_PREFIX_HELP[] = "> filter geo prefix [add <hex>[:2|:3] ...|remove <hex> ...|clear|list [page]]";
+static const char GEOFENCE_RUN_HELP[] =
+    "> filter geo run [on|off|fast <count> <min>|slow <count> <min>|fast off|slow off|channel [list|add|remove] <Public|#name|*>]";
 static const char GEOFENCE_SAVE_ERROR[] = "> Geo: error could not save settings";
 
 struct GeoFencePrefs {
@@ -72,6 +75,8 @@ struct GeoFencePrefs {
   char channels[GEOFENCE_CHANNEL_COUNT][GEOFENCE_NAME_SIZE] = {{'P', 'u', 'b', 'l', 'i', 'c', '\0'}};
   char url[GEOFENCE_URL_SIZE] = GEOFENCE_DEFAULT_URL;  // where the list is fetched from
   double jump_km = 0;  // impossible jump between two hops (GeoFence::classifyWithJump), 0 = off
+  GeoFenceRun::Settings run;  // the run block, and the channels it drops on
+  char run_channels[GEOFENCE_CHANNEL_COUNT][GEOFENCE_NAME_SIZE] = {{'P', 'u', 'b', 'l', 'i', 'c', '\0'}};
 };
 
 // Settings file: "GEOF", version (2), enabled, lat/lon (i32 microdegrees),
@@ -79,14 +84,66 @@ struct GeoFencePrefs {
 // URL NUL-terminated (version 2; a version-1 file gets the default URL). Behind
 // the URL, since v1.19.0.11: the jump distance (u32 metres). Still version 2: older
 // firmware ignores what follows the URL, and would refuse a version 3 and lose the
-// circle; a file without it means off.
+// circle; a file without it means off. Behind that, since v1.19.0.12, the run block:
+// enabled, fast count and minutes, slow count and minutes, channel count (a byte
+// each), then each name NUL-terminated. Missing, cut or out of range: its defaults.
 namespace GeoFencePrefsCodec {
 
 static const uint8_t VERSION = 2;
-static const size_t MAX_SIZE = 4 + 1 + 1 + 12 + 1 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE + GEOFENCE_URL_SIZE + 4;
+static const size_t MAX_SIZE = 4 + 1 + 1 + 12 + 1 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE + GEOFENCE_URL_SIZE + 4 +
+                               6 + GEOFENCE_CHANNEL_COUNT * GEOFENCE_NAME_SIZE;
 
 inline void put32(uint8_t* p, uint32_t v) {
   for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+typedef char Names[GEOFENCE_CHANNEL_COUNT][GEOFENCE_NAME_SIZE];
+
+// Appends the names in use at *n; returns how many.
+inline uint8_t encodeNames(const Names& names, uint8_t* out, size_t* n) {
+  uint8_t count = 0;
+  for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
+    if (names[i][0] == '\0') continue;
+    size_t len = strnlen(names[i], GEOFENCE_NAME_SIZE - 1);
+    memcpy(out + *n, names[i], len);
+    *n += len;
+    out[(*n)++] = '\0';
+    count++;
+  }
+  return count;
+}
+
+// Reads `count` names at *pos into names, which must be empty.
+inline bool decodeNames(const uint8_t* data, size_t len, uint8_t count, size_t* pos, Names& names) {
+  if (count > GEOFENCE_CHANNEL_COUNT) return false;
+  for (int i = 0; i < count; i++) {
+    size_t start = *pos;
+    while (*pos < len && data[*pos] != '\0') (*pos)++;
+    size_t name_len = *pos - start;
+    if (*pos >= len || name_len == 0 || name_len >= GEOFENCE_NAME_SIZE) return false;
+    memcpy(names[i], data + start, name_len);
+    names[i][name_len] = '\0';
+    (*pos)++;
+  }
+  return true;
+}
+
+// The run block at `pos`; false (and the prefs untouched) when it isn't all there.
+inline bool decodeRun(const uint8_t* data, size_t len, size_t pos, GeoFencePrefs* p) {
+  if (len < pos + 6) return false;
+  GeoFenceRun::Settings run;
+  run.enabled = data[pos] != 0;
+  run.fast_count = data[pos + 1];
+  run.fast_mins = data[pos + 2];
+  run.slow_count = data[pos + 3];
+  run.slow_mins = data[pos + 4];
+  uint8_t count = data[pos + 5];
+  pos += 6;
+  Names names = {};
+  if (!GeoFenceRun::validSettings(run) || !decodeNames(data, len, count, &pos, names)) return false;
+  p->run = run;
+  memcpy(p->run_channels, names, sizeof(names));
+  return true;
 }
 
 inline size_t encode(const GeoFencePrefs& prefs, uint8_t* out) {
@@ -98,21 +155,19 @@ inline size_t encode(const GeoFencePrefs& prefs, uint8_t* out) {
   put32(out + n, (uint32_t)(int32_t)lround(prefs.lon * 1e6)); n += 4;
   put32(out + n, (uint32_t)lround(prefs.radius_km * 1000)); n += 4;
   size_t count_at = n++;
-  uint8_t count = 0;
-  for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
-    if (prefs.channels[i][0] == '\0') continue;
-    size_t len = strnlen(prefs.channels[i], GEOFENCE_NAME_SIZE - 1);
-    memcpy(out + n, prefs.channels[i], len);
-    n += len;
-    out[n++] = '\0';
-    count++;
-  }
-  out[count_at] = count;
+  out[count_at] = encodeNames(prefs.channels, out, &n);
   size_t url_len = strnlen(prefs.url, GEOFENCE_URL_SIZE - 1);
   memcpy(out + n, prefs.url, url_len);
   n += url_len;
   out[n++] = '\0';
   put32(out + n, (uint32_t)lround(prefs.jump_km * 1000)); n += 4;
+  out[n++] = prefs.run.enabled ? 1 : 0;
+  out[n++] = prefs.run.fast_count;
+  out[n++] = prefs.run.fast_mins;
+  out[n++] = prefs.run.slow_count;
+  out[n++] = prefs.run.slow_mins;
+  size_t run_count_at = n++;
+  out[run_count_at] = encodeNames(prefs.run_channels, out, &n);
   return n;
 }
 
@@ -129,15 +184,7 @@ inline bool decode(const uint8_t* data, size_t len, GeoFencePrefs* out) {
   if (count > GEOFENCE_CHANNEL_COUNT) return false;
   if (p.lat < -90 || p.lat > 90 || p.lon < -180 || p.lon > 180 || p.radius_km > GEOFENCE_MAX_KM) return false;
   size_t pos = 19;
-  for (int i = 0; i < count; i++) {
-    size_t start = pos;
-    while (pos < len && data[pos] != '\0') pos++;
-    size_t name_len = pos - start;
-    if (pos >= len || name_len == 0 || name_len >= GEOFENCE_NAME_SIZE) return false;
-    memcpy(p.channels[i], data + start, name_len);
-    p.channels[i][name_len] = '\0';
-    pos++;
-  }
+  if (!decodeNames(data, len, count, &pos, p.channels)) return false;
   if (data[4] >= 2) {
     size_t start = pos;
     while (pos < len && data[pos] != '\0') pos++;
@@ -151,6 +198,7 @@ inline bool decode(const uint8_t* data, size_t len, GeoFencePrefs* out) {
       double km = GeoFence::readU32(data + pos) / 1000.0;
       // out of range: off, without giving up the circle
       if (km >= GEOFENCE_JUMP_MIN_KM && km <= GEOFENCE_JUMP_MAX_KM) p.jump_km = km;
+      decodeRun(data, len, pos + 4, &p);
     }
   }
   *out = p;
@@ -193,6 +241,7 @@ class GeoFenceFilter {
  private:
   GeoFencePrefs _prefs;
   Key _keys[GEOFENCE_CHANNEL_COUNT] = {};
+  Key _run_keys[GEOFENCE_CHANNEL_COUNT] = {};
   bool _keys_derived = false;  // by load(), never in the constructor
 
   GeoFencePrefix::List _prefixes;        // the prefix list; the lookup where no full list is loaded
@@ -203,6 +252,12 @@ class GeoFenceFilter {
   ListState _list_state = LIST_NONE;
   GeoFence::ListError _list_error = GeoFence::LIST_OK;
   Counters _cnt;
+
+  // The run block (GeoFenceRun.h)
+  GeoFenceRun::Tracker _run;
+  uint32_t _run_dropped = 0;
+  bool _msg_in_run = false;   // the group text being judged: did a run go on when it came in,
+  bool _msg_through = false;  // ... and did it come through the circle
 
   // Downloading the list (observer builds; a fake in the tests)
   GeoFenceFetch::Fetcher* _fetcher = nullptr;
@@ -221,11 +276,19 @@ class GeoFenceFilter {
             ChannelKey::isHashtagName(name));
   }
 
+  typedef GeoFencePrefsCodec::Names Names;  // a channel list: of the geofence, or of the run block
+
   static bool isAll(const char* name) { return strcmp(name, GEOFENCE_ALL_CHANNELS) == 0; }
+  static bool hasAll(const Names& names) {
+    for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++)
+      if (isAll(names[i])) return true;
+    return false;
+  }
 
   void deriveKeys() {
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
       if (_prefs.channels[i][0] != '\0') deriveKey(_prefs.channels[i], &_keys[i]);
+      if (_prefs.run_channels[i][0] != '\0') deriveKey(_prefs.run_channels[i], &_run_keys[i]);
     }
     _keys_derived = true;
   }
@@ -233,13 +296,13 @@ class GeoFenceFilter {
   // With * every group text counts and no key is needed: the path the verdict
   // rests on is outside the encryption. Otherwise the MAC must check out under
   // a listed channel's key.
-  bool onListedChannel(const mesh::Packet* packet) const {
-    if (allChannels()) return true;
+  static bool onChannels(const mesh::Packet* packet, const Names& names, const Key* keys) {
+    if (hasAll(names)) return true;
     uint8_t hash = packet->payload[0];
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
-      if (_prefs.channels[i][0] == '\0' || isAll(_prefs.channels[i]) || _keys[i].hash != hash) continue;
+      if (names[i][0] == '\0' || isAll(names[i]) || keys[i].hash != hash) continue;
       uint8_t data[MAX_PACKET_PAYLOAD + 1];
-      if (mesh::Utils::MACThenDecrypt(_keys[i].secret, data, &packet->payload[PATH_HASH_SIZE],
+      if (mesh::Utils::MACThenDecrypt(keys[i].secret, data, &packet->payload[PATH_HASH_SIZE],
                                       packet->payload_len - PATH_HASH_SIZE) > 0)
         return true;
     }
@@ -294,23 +357,23 @@ class GeoFenceFilter {
   // With * listed the status line shows just "*": the named channels then make no
   // difference. `channel list` (named = true) also lists the named channels,
   // which apply again when * is removed.
-  void formatChannels(char* reply, size_t size, bool named = false) const {
+  static void formatChannels(const Names& names, char* reply, size_t size, bool named = false) {
     bool cut = false, any = false;
-    if (allChannels()) {
+    if (hasAll(names)) {
       append(reply, size, named ? "* (all group texts)" : "*", &cut);
       if (!named) return;
       for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
-        if (_prefs.channels[i][0] == '\0' || isAll(_prefs.channels[i])) continue;
+        if (names[i][0] == '\0' || isAll(names[i])) continue;
         append(reply, size, any ? "," : ", ", &cut);
-        append(reply, size, _prefs.channels[i], &cut);
+        append(reply, size, names[i], &cut);
         any = true;
       }
       return;
     }
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
-      if (_prefs.channels[i][0] == '\0') continue;
+      if (names[i][0] == '\0') continue;
       append(reply, size, any ? "," : "", &cut);
-      append(reply, size, _prefs.channels[i], &cut);
+      append(reply, size, names[i], &cut);
       any = true;
     }
     if (!any) append(reply, size, "none", &cut);
@@ -476,11 +539,7 @@ class GeoFenceFilter {
 
   const GeoFencePrefs& prefs() const { return _prefs; }
   // * is listed: every group text is judged, whatever its channel.
-  bool allChannels() const {
-    for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++)
-      if (isAll(_prefs.channels[i])) return true;
-    return false;
-  }
+  bool allChannels() const { return hasAll(_prefs.channels); }
   // Named channels listed (* not counted).
   uint8_t namedChannelCount() const {
     uint8_t n = 0;
@@ -621,6 +680,7 @@ class GeoFenceFilter {
   template <typename FS>
   void loop(FS* fs, uint32_t now) {
     _now = now;
+    _run.update(now, _prefs.run);
     if (!_full_list) return;  // nothing to download on these builds
     if (!_fetcher_checked) {
       _fetcher = defaultFetcher(fs);
@@ -663,7 +723,7 @@ class GeoFenceFilter {
     uint8_t hash_size = packet->getPathHashSize();
     uint8_t hops = packet->getPathHashCount();
     if (hops == 0 || hash_size < 2) return false;
-    if (!onListedChannel(packet)) return false;
+    if (!onChannels(packet, _prefs.channels, _keys)) return false;
     _cnt.checked++;
     GeoFence::Result r;
     if (usingFullList()) {
@@ -680,7 +740,39 @@ class GeoFenceFilter {
     return true;
   }
 
-  void resetCounters() { _cnt = Counters(); }
+  // The run block's part, three calls from Filter.cpp for each flood group text:
+  // before any rule, when a spam rule drops it, and after all rules have kept it.
+  // The verdict rests on the messages before this one, and what the block itself
+  // drops is no hit: a run must not keep itself going.
+  void noteGroupText(const mesh::Packet* packet, uint32_t now) {
+    _msg_in_run = _msg_through = false;
+    if (!_prefs.run.enabled || !active()) return;
+    _msg_in_run = _run.update(now, _prefs.run);
+    uint8_t size = packet->getPathHashSize(), hops = packet->getPathHashCount();
+    if (usingFullList()) {
+      GeoFence::Circle circle{_prefs.lat, _prefs.lon, _prefs.radius_km};
+      _msg_through = GeoFence::passesInside(packet->path, size, hops, GeoFence::FullListLookup(_list, circle));
+    } else {
+      _msg_through = GeoFence::passesInside(packet->path, size, hops, GeoFencePrefix::Lookup(_prefixes));
+    }
+    if (_msg_through) _run.noteThrough(now);
+  }
+  void noteSpamHit(uint32_t now) {
+    if (_prefs.run.enabled && active()) _run.noteHit(now);
+  }
+  bool runDropsGroupText(const mesh::Packet* packet) {
+    if (!_msg_in_run || !_msg_through || !onChannels(packet, _prefs.run_channels, _run_keys)) return false;
+    if (_run_dropped != 0xFFFFFFFFu) _run_dropped++;
+    return true;
+  }
+  const GeoFenceRun::Tracker& runTracker() const { return _run; }
+  uint32_t runDropped() const { return _run_dropped; }
+
+  void resetCounters() {
+    _cnt = Counters();
+    _run_dropped = 0;
+    _run.resetRuns();
+  }
 
   // `filter stats geo`: what the rule did since boot (or the last stats reset).
   void formatStats(char* reply, size_t size, bool dryrun) const {
@@ -878,7 +970,7 @@ class GeoFenceFilter {
       formatList(reply, size);
       snprintf(reply + strlen(reply), size - strlen(reply), ", dropped %lu of %lu, ch ",
                (unsigned long)_cnt.inside, (unsigned long)_cnt.checked);
-      formatChannels(reply, size);
+      formatChannels(_prefs.channels, reply, size);
       return;
     }
     const char* sub = args[0];
@@ -900,6 +992,8 @@ class GeoFenceFilter {
       snprintf(reply, size, save(fs) ? "> Geo: off" : GEOFENCE_SAVE_ERROR);
     } else if (strcmp(sub, "jump") == 0) {
       handleJump(fs, args + 1, n - 1, reply, size);
+    } else if (strcmp(sub, "run") == 0) {
+      handleRun(fs, args + 1, n - 1, reply, size);
     } else if (strcmp(sub, "prefix") == 0) {
       snprintf(reply, size, "%s", GEOFENCE_PREFIX_HELP);  // Filter.cpp routes the full line to handlePrefixCommand
     } else if (!_full_list && (strcmp(sub, "list") == 0 || strcmp(sub, "update") == 0 || strcmp(sub, "url") == 0)) {
@@ -941,7 +1035,7 @@ class GeoFenceFilter {
       }
       snprintf(reply, size, "> Geo: url %s", _prefs.url);
     } else if (strcmp(sub, "channel") == 0) {
-      handleChannel(fs, args + 1, n - 1, reply, size);
+      handleChannel(fs, _prefs.channels, _keys, "", GEOFENCE_HELP, args + 1, n - 1, reply, size);
     } else if (n == 3) {
       double lat, lon, km;
       if (!parseNumber(args[0], -90, 90, &lat) || !parseNumber(args[1], -180, 180, &lon) ||
@@ -992,23 +1086,94 @@ class GeoFenceFilter {
     else snprintf(reply, size, "> Geo: jump off");
   }
 
+  // "fast 10/10m now 4", or "fast off".
+  static void formatTrigger(char* reply, size_t size, const char* name, uint8_t count, uint8_t mins, uint8_t now) {
+    size_t used = strlen(reply);
+    if (count == 0) {
+      snprintf(reply + used, size - used, "%s off, ", name);
+    } else {
+      snprintf(reply + used, size - used, "%s %u/%um now %u%s, ", name, count, mins, now,
+               now >= GeoFenceRun::MAX_COUNT ? "+" : "");
+    }
+  }
+
+  // `filter geo run [on|off|fast ...|slow ...|channel ...]`
   template <typename FS>
-  void handleChannel(FS* fs, const char* const* args, int n, char* reply, size_t size) {
+  void handleRun(FS* fs, const char* const* args, int n, char* reply, size_t size) {
+    GeoFenceRun::Settings& run = _prefs.run;
+    if (n > 0) {
+      const char* sub = args[0];
+      if (strcmp(sub, "channel") == 0) {
+        handleChannel(fs, _prefs.run_channels, _run_keys, "run ", GEOFENCE_RUN_HELP, args + 1, n - 1, reply, size);
+        return;
+      }
+      bool fast = strcmp(sub, "fast") == 0;
+      if (n == 1 && (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0)) {
+        run.enabled = strcmp(sub, "on") == 0;
+      } else if (fast || strcmp(sub, "slow") == 0) {
+        int max_mins = fast ? GeoFenceRun::MAX_FAST_MINS : GeoFenceRun::MAX_SLOW_MINS;
+        double count = 0, mins = fast ? run.fast_mins : run.slow_mins;
+        bool ok = n == 2 && strcmp(args[1], "off") == 0;
+        if (n == 3) {
+          ok = parseNumber(args[1], GeoFenceRun::MIN_COUNT, GeoFenceRun::MAX_COUNT, &count) &&
+               parseNumber(args[2], 1, max_mins, &mins) && count == floor(count) && mins == floor(mins);
+        }
+        if (!ok) {
+          snprintf(reply, size, "> Geo: error use run %s off or <%d-%d> <1-%d min>", sub, GeoFenceRun::MIN_COUNT,
+                   GeoFenceRun::MAX_COUNT, max_mins);
+          return;
+        }
+        (fast ? run.fast_count : run.slow_count) = (uint8_t)count;
+        (fast ? run.fast_mins : run.slow_mins) = (uint8_t)mins;
+      } else {
+        snprintf(reply, size, "%s", GEOFENCE_RUN_HELP);
+        return;
+      }
+      if (!save(fs)) {
+        snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
+        return;
+      }
+    }
+    uint32_t now = millis();
+    bool on = _run.update(now, run);
+    if (!run.enabled) {
+      snprintf(reply, size, "> Geo: run off");
+      return;
+    }
+    if (!active()) {
+      snprintf(reply, size, "> Geo: run inactive, ");  // no circle or list, or the geofence is off
+    } else if (on) {
+      char age[12];
+      formatAge(_run.activeFor(now), age, sizeof(age));
+      snprintf(reply, size, "> Geo: run ACTIVE %s, ", age);
+    } else {
+      snprintf(reply, size, "> Geo: run idle, ");
+    }
+    formatTrigger(reply, size, "fast", run.fast_count, run.fast_mins, _run.hits());
+    formatTrigger(reply, size, "slow", run.slow_count, run.slow_mins, _run.through());
+    snprintf(reply + strlen(reply), size - strlen(reply), "dropped %lu, runs %lu, ch ", (unsigned long)_run_dropped,
+             (unsigned long)_run.runs());
+    formatChannels(_prefs.run_channels, reply, size);
+  }
+
+  // The channel list of the geofence (list = "") or of the run block (list = "run ").
+  template <typename FS>
+  void handleChannel(FS* fs, Names& names, Key* keys, const char* list, const char* help, const char* const* args, int n, char* reply, size_t size) {
     if (n == 0 || (n == 1 && strcmp(args[0], "list") == 0)) {
-      snprintf(reply, size, "> Geo: channels ");
-      formatChannels(reply, size, true);
+      snprintf(reply, size, "> Geo: %schannels ", list);
+      formatChannels(names, reply, size, true);
       return;
     }
     if (n != 2 || (strcmp(args[0], "add") != 0 && strcmp(args[0], "remove") != 0)) {
-      snprintf(reply, size, "%s", GEOFENCE_HELP);
+      snprintf(reply, size, "%s", help);
       return;
     }
     const char* name = args[1];
     int found = -1, free_slot = -1;
     for (int i = 0; i < GEOFENCE_CHANNEL_COUNT; i++) {
-      if (_prefs.channels[i][0] == '\0') {
+      if (names[i][0] == '\0') {
         if (free_slot < 0) free_slot = i;
-      } else if (strcmp(_prefs.channels[i], name) == 0) {
+      } else if (strcmp(names[i], name) == 0) {
         found = i;
       }
     }
@@ -1018,31 +1183,31 @@ class GeoFenceFilter {
         return;
       }
       if (found >= 0) {
-        snprintf(reply, size, "> Geo: channel %s already listed", name);
+        snprintf(reply, size, "> Geo: %schannel %s already listed", list, name);
         return;
       }
       if (free_slot < 0) {
         snprintf(reply, size, "> Geo: error channel list full (%d)", GEOFENCE_CHANNEL_COUNT);
         return;
       }
-      snprintf(_prefs.channels[free_slot], GEOFENCE_NAME_SIZE, "%s", name);
-      deriveKey(name, &_keys[free_slot]);
+      snprintf(names[free_slot], GEOFENCE_NAME_SIZE, "%s", name);
+      deriveKey(name, &keys[free_slot]);
       if (!save(fs)) {
         snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
         return;
       }
-      snprintf(reply, size, "> Geo: channel %s added", name);
+      snprintf(reply, size, "> Geo: %schannel %s added", list, name);
     } else {
       if (found < 0) {
-        snprintf(reply, size, "> Geo: channel %s not listed", name);
+        snprintf(reply, size, "> Geo: %schannel %s not listed", list, name);
         return;
       }
-      _prefs.channels[found][0] = '\0';
+      names[found][0] = '\0';
       if (!save(fs)) {
         snprintf(reply, size, "%s", GEOFENCE_SAVE_ERROR);
         return;
       }
-      snprintf(reply, size, "> Geo: channel %s removed", name);
+      snprintf(reply, size, "> Geo: %schannel %s removed", list, name);
     }
   }
 };

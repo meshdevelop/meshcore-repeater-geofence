@@ -2750,6 +2750,10 @@ void MyMesh::publishFilterStatsIfDue(uint32_t now) {
     v.geo_heading_out = g.counters().heading_out;
     v.geo_jump_km = (float)g.prefs().jump_km;
     v.geo_jump = g.counters().jump;
+    v.geo_run_enabled = g.prefs().run.enabled;
+    v.geo_run_active = g.runTracker().active();
+    v.geo_run_dropped = g.runDropped();
+    v.geo_run_count = g.runTracker().runs();
   }
 #endif
 

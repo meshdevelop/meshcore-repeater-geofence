@@ -174,6 +174,10 @@ class Filter {
   uint32_t _rng_state;
 #if GEOFENCE_SUPPORTED
   GeoFenceFilter _geo;  // meshdevelop fork: geofence rule, own settings file
+  // A spam rule drops this packet: a hit for the geofence's run block.
+  void noteSpamHit(uint8_t type) {
+    if (type == PAYLOAD_TYPE_GRP_TXT) _geo.noteSpamHit(millis());
+  }
 #endif
 
   // _paths -> the two parts in _prefs, after every change and before a save.

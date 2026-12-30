@@ -435,6 +435,12 @@ namespace MQTTFilterStatsJson {
         geo["jump_km"] = v.geo_jump_km;
         geo["jump"] = v.geo_jump;               // part of dropped
       }
+      if (v.geo_run_enabled) {                  // only when on
+        JsonObject run = geo["run"].to<JsonObject>();
+        run["active"] = v.geo_run_active;
+        run["dropped"] = v.geo_run_dropped;     // not part of geo.dropped
+        run["runs"] = v.geo_run_count;
+      }
     }
   }
 }

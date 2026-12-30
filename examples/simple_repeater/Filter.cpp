@@ -373,6 +373,12 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
 
   uint8_t type = packet->getPayloadType();
 
+#if GEOFENCE_SUPPORTED
+  // meshdevelop fork: the run block (GeoFenceRun.h) counts every group text here,
+  // ahead of the rules, and the ones a spam rule drops below
+  if (type == PAYLOAD_TYPE_GRP_TXT) _geo.noteGroupText(packet, millis());
+#endif
+
   uint8_t src;
   bool have_src = srcHash(packet, &src);
 
@@ -394,6 +400,7 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
   // of the rate limiters so a loop never uses up a type's budget.
   if (_prefs.loop_check && FilterLoop::hasRepeat(packet->path, packet->getPathHashSize(), packet->getPathHashCount())) {
     FilterStat::recordLoop(_cnt, type);
+    noteSpamHit(type);
     if (have_src) FilterStat::recordSrc(_cnt, src);
     return drop(packet);
   }
@@ -409,6 +416,7 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
                                              path_first, _paths, FILTER_PATH_REPEATER);
   if (path_slot >= 0) {
     FilterStat::recordPath(_cnt, path_slot);
+    noteSpamHit(type);
     if (have_src) FilterStat::recordSrc(_cnt, src);
     return drop(packet);
   }
@@ -424,6 +432,7 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
   if ((type == PAYLOAD_TYPE_GRP_TXT || type == PAYLOAD_TYPE_GRP_DATA) &&
       FilterForged::matches(_prefs.forged, packet->path, packet->getPathHashSize(), packet->getPathHashCount())) {
     FilterStat::bump(_cnt.forged);
+    noteSpamHit(type);
     return drop(packet);
   }
 #endif
@@ -530,7 +539,10 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
 
 #if GEOFENCE_SUPPORTED
     // meshdevelop fork: on a geofenced channel, a path that starts inside the circle
-    if (_geo.dropsGroupText(packet)) return drop(packet);
+    if (_geo.dropsGroupText(packet)) {
+      noteSpamHit(type);
+      return drop(packet);
+    }
 #endif
 
     // Content checks need the plaintext: the malformed scan (Public only), and
@@ -597,17 +609,25 @@ bool Filter::allowPacketForward(const mesh::Packet* packet) {
                                            [&](const SenderRule& r) { return FilterRules::matchName(r.name, gt.sender, gt.sender_len); });
           if (slot >= 0) {
             FilterStat::recordSender(_cnt, slot);
+            noteSpamHit(type);
             return drop(packet);
           }
           slot = FilterRules::evaluate(_prefs.text_rules, FILTER_RULE_COUNT, now, roll, _text_last, _cnt.text_pass,
                                        [&](const TextRule& r) { return FilterRules::matchText(r.text, gt.text, gt.text_len); });
           if (slot >= 0) {
             FilterStat::recordText(_cnt, slot);
+            noteSpamHit(type);
             return drop(packet);
           }
         }
       }
     }
+
+#if GEOFENCE_SUPPORTED
+    // meshdevelop fork: during a spam run, what came through the circle. Last of
+    // the rules, so whatever another one drops is counted there.
+    if (_geo.runDropsGroupText(packet)) return drop(packet);
+#endif
 
     if (overRateLimit(type)) {
       FilterStat::recordRate(_cnt, type);

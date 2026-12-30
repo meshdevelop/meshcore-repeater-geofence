@@ -762,6 +762,48 @@ TEST(GeoFenceJump, DoesNothingWithThePrefixList) {
   EXPECT_FALSE(r.jump);
 }
 
+// --- passesInside: did the packet come through the circle at all? -------------------
+
+TEST(GeoFencePasses, AnyHopCertainlyInside) {
+  LocationList list;
+  std::vector<uint8_t> data = encodeList({{"aa0100", DIEMEN[0], DIEMEN[1]},
+                                          {"bb0100", GRONINGEN[0], GRONINGEN[1]},
+                                          {"cc0100", DIEMEN[0], DIEMEN[1]},
+                                          {"cc0200", GRONINGEN[0], GRONINGEN[1]},
+                                          {"cc0201", DIEMEN[0], DIEMEN[1]}});
+  ASSERT_EQ(list.attach(data.data(), data.size()), LIST_OK);
+  FullListLookup lk(list, Circle{AMS_LAT, AMS_LON, 15});
+  auto passes = [&](const char* hex, uint8_t size) {
+    std::vector<uint8_t> p = hexBytes(hex);
+    return passesInside(p.data(), size, (uint8_t)(p.size() / size), lk);
+  };
+  EXPECT_TRUE(passes("aa01", 2));
+  std::string longest = "bb01";  // 32 hops, the last one inside
+  for (int i = 0; i < 30; i++) longest += "dddd";
+  EXPECT_TRUE(passes((longest + "aa01").c_str(), 2));
+  EXPECT_FALSE(passes((longest + "bb01").c_str(), 2));
+  EXPECT_FALSE(passes("bb01bb01", 2));
+  EXPECT_FALSE(passes("dddd", 2));       // unknown
+  EXPECT_FALSE(passes("cc02", 2));       // a repeater on both sides
+  EXPECT_TRUE(passes("cc0201", 3));      // with 3 bytes it is certain
+  EXPECT_FALSE(passes("aa", 1));         // 1-byte hashes say too little
+  EXPECT_FALSE(passesInside(nullptr, 2, 3, lk));
+  EXPECT_FALSE(passes("", 2));
+}
+
+TEST(GeoFencePasses, WithThePrefixList) {
+  GeoFencePrefix::List l;
+  bool added;
+  GeoFencePrefix::Entry e;
+  ASSERT_TRUE(GeoFencePrefix::parseEntry("AA0100", &e)); l.add(e, &added);
+  ASSERT_TRUE(GeoFencePrefix::parseEntry("CC0100:2", &e)); l.add(e, &added);
+  GeoFencePrefix::Lookup lk(l);
+  const uint8_t in[] = {0xbb, 0x01, 0xaa, 0x01}, mixed[] = {0xbb, 0x01, 0xcc, 0x01}, mixed3[] = {0xcc, 0x01, 0x00};
+  EXPECT_TRUE(passesInside(in, 2, 2, lk));
+  EXPECT_FALSE(passesInside(mixed, 2, 2, lk));
+  EXPECT_TRUE(passesInside(mixed3, 3, 1, lk));  // flagged for 2-byte paths only
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

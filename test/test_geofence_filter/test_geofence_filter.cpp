@@ -81,6 +81,9 @@ mesh::Packet groupText(const char* channel, std::vector<uint8_t> path, uint8_t h
   return p;
 }
 
+// What the run block adds to a settings file with only Public in its channel list.
+const size_t RUN_BYTES = 6 + sizeof("Public");
+
 const std::vector<uint8_t> PATH_AMS = {0xaa, 0x01, 0xaa, 0x02, 0xcc, 0x01};  // starts in Amsterdam
 const std::vector<uint8_t> PATH_GRN = {0xcc, 0x01, 0xcc, 0x02, 0xaa, 0x01};  // starts in Groningen
 
@@ -145,7 +148,7 @@ TEST(GeoFencePrefsCodec, RejectsBadFiles) {
   out.radius_km = 99;
 
   EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, 10, &out));       // short
-  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - 5, &out));  // url not terminated (4 bytes of jump follow it)
+  EXPECT_FALSE(GeoFencePrefsCodec::decode(buf, len - RUN_BYTES - 5, &out));  // url not terminated (jump and run follow it)
   uint8_t b[GeoFencePrefsCodec::MAX_SIZE];
   memcpy(b, buf, len);
   b[0] = 'X';
@@ -544,11 +547,12 @@ TEST(GeoFencePrefsCodec, JumpDistance) {
   ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
   EXPECT_NEAR(q.jump_km, 27.5, 1e-3);
   // a file from before the setting: off, the rest intact
-  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len - 4, &q));
+  size_t jump_at = len - RUN_BYTES - 4;
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, jump_at, &q));
   EXPECT_EQ(q.jump_km, 0);
   EXPECT_NEAR(q.radius_km, 15, 1e-3);
   // nonsense: off, the rest intact
-  memset(buf + len - 4, 0xff, 4);
+  memset(buf + jump_at, 0xff, 4);
   ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
   EXPECT_EQ(q.jump_km, 0);
   EXPECT_NEAR(q.radius_km, 15, 1e-3);
@@ -558,6 +562,7 @@ TEST(GeoFencePrefsCodec, LargestFileFits) {
   GeoFencePrefs p;
   p.jump_km = 300;
   for (auto& ch : p.channels) { memset(ch, 'a', sizeof(ch) - 1); ch[0] = '#'; ch[sizeof(ch) - 1] = '\0'; }
+  for (auto& ch : p.run_channels) { memset(ch, 'b', sizeof(ch) - 1); ch[0] = '#'; ch[sizeof(ch) - 1] = '\0'; }
   memset(p.url, 'a', sizeof(p.url) - 1);
   memcpy(p.url, "https://", 8);
   p.url[sizeof(p.url) - 1] = '\0';
@@ -604,6 +609,278 @@ TEST_F(GeoFilterTest, JumpDropsMadeUpHopsInFront) {
   EXPECT_EQ(filter.geo().counters().jump, 2u);
   filter.resetStats();
   EXPECT_EQ(filter.geo().counters().jump, 0u);
+}
+
+// --- filter geo run: block the area during a spam run --------------------------------
+
+TEST(GeoFencePrefsCodec, RunBlock) {
+  GeoFencePrefs p;
+  p.radius_km = 15;
+  p.jump_km = 25;
+  p.run.enabled = true;
+  p.run.fast_count = 0;
+  p.run.fast_mins = 12;
+  p.run.slow_count = 33;
+  p.run.slow_mins = 90;
+  strcpy(p.run_channels[1], "#nl");
+  uint8_t buf[GeoFencePrefsCodec::MAX_SIZE];
+  size_t len = GeoFencePrefsCodec::encode(p, buf);
+  EXPECT_EQ(buf[4], 2);  // older firmware must still read the file
+  GeoFencePrefs q;
+  ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, len, &q));
+  EXPECT_TRUE(q.run.enabled);
+  EXPECT_EQ(q.run.fast_count, 0);
+  EXPECT_EQ(q.run.fast_mins, 12);
+  EXPECT_EQ(q.run.slow_count, 33);
+  EXPECT_EQ(q.run.slow_mins, 90);
+  EXPECT_STREQ(q.run_channels[0], "Public");
+  EXPECT_STREQ(q.run_channels[1], "#nl");
+  EXPECT_EQ(q.jump_km, 25);
+
+  // cut anywhere in the run part (or a file from v1.19.0.11): defaults, the rest intact
+  size_t run_at = len - RUN_BYTES - sizeof("#nl");
+  for (size_t n = run_at; n < len; n++) {
+    GeoFencePrefs c;
+    ASSERT_TRUE(GeoFencePrefsCodec::decode(buf, n, &c)) << n;
+    EXPECT_FALSE(c.run.enabled) << n;
+    EXPECT_EQ(c.run.slow_count, 20) << n;
+    EXPECT_STREQ(c.run_channels[0], "Public") << n;
+    EXPECT_STREQ(c.run_channels[1], "") << n;
+    EXPECT_EQ(c.jump_km, 25) << n;
+  }
+  // values out of range: the same
+  for (int at = 1; at <= 4; at++) {
+    uint8_t b[GeoFencePrefsCodec::MAX_SIZE];
+    memcpy(b, buf, len);
+    b[run_at + at] = 255;
+    GeoFencePrefs c;
+    ASSERT_TRUE(GeoFencePrefsCodec::decode(b, len, &c)) << at;
+    EXPECT_FALSE(c.run.enabled) << at;
+    EXPECT_EQ(c.run.fast_mins, 10) << at;
+    EXPECT_NEAR(c.radius_km, 15, 1e-3) << at;
+  }
+}
+
+class GeoRunTest : public GeoFilterTest {
+ protected:
+  void SetUp() override {
+    g_mock_millis = 1000;
+    GeoFilterTest::SetUp();
+    installList(testList());
+    run("filter on");
+    run("filter geo 52.37 4.9 15");
+    run("filter geo channel add *");
+    run("filter geo run on");
+    run("filter rate 5 1000 60");  // out of the way
+  }
+  // PATH_AMS: dropped by the geofence. PATH_GRN: kept, but it passes Amsterdam.
+  void amsterdam(int n) { for (int i = 0; i < n; i++) EXPECT_FALSE(forwards(groupText("Public", PATH_AMS, 2))); }
+  bool passes(const char* channel = "Public") { return forwards(groupText(channel, PATH_GRN, 2)); }
+  std::string status() { return run("filter geo run"); }
+};
+
+TEST_F(GeoRunTest, Commands) {
+  EXPECT_EQ(status(), "> Geo: run idle, fast 10/10m now 0, slow 20/30m now 0, dropped 0, runs 0, ch Public");
+  EXPECT_EQ(run("filter geo run fast 5 15"),
+            "> Geo: run idle, fast 5/15m now 0, slow 20/30m now 0, dropped 0, runs 0, ch Public");
+  EXPECT_EQ(run("filter geo run slow off"),
+            "> Geo: run idle, fast 5/15m now 0, slow off, dropped 0, runs 0, ch Public");
+  EXPECT_EQ(run("filter geo run slow 25 120"),
+            "> Geo: run idle, fast 5/15m now 0, slow 25/120m now 0, dropped 0, runs 0, ch Public");
+  for (const char* bad : {"filter geo run fast 2 10", "filter geo run fast 101 10", "filter geo run fast 10 0",
+                          "filter geo run fast 10 61", "filter geo run fast x 10", "filter geo run fast 9.5 10",
+                          "filter geo run fast 10"})
+    EXPECT_EQ(run(bad), "> Geo: error use run fast off or <3-100> <1-60 min>") << bad;
+  EXPECT_EQ(run("filter geo run slow 10 121"), "> Geo: error use run slow off or <3-100> <1-120 min>");
+  EXPECT_EQ(run("filter geo run nonsense"), GEOFENCE_RUN_HELP);
+  EXPECT_LT(strlen(GEOFENCE_RUN_HELP), (size_t)FILTER_REPLY_SIZE);
+
+  EXPECT_EQ(run("filter geo run channel add #nl"), "> Geo: run channel #nl added");
+  EXPECT_EQ(run("filter geo run channel add #nl"), "> Geo: run channel #nl already listed");
+  EXPECT_EQ(run("filter geo run channel add nl"), "> Geo: error channel is #name, Public or *");
+  EXPECT_EQ(run("filter geo run channel"), "> Geo: run channels Public,#nl");
+  EXPECT_EQ(run("filter geo run channel list"), "> Geo: run channels Public,#nl");
+  EXPECT_EQ(run("filter geo channel"), "> Geo: channels * (all group texts), Public");  // its own list
+  run("filter geo run fast off");
+
+  Filter again{acl, clock};  // after a reboot
+  ASSERT_TRUE(again.load(&fs));
+  EXPECT_EQ(run(again, "filter geo run"),
+            "> Geo: run idle, fast off, slow 25/120m now 0, dropped 0, runs 0, ch Public,#nl");
+  EXPECT_EQ(run("filter geo run channel remove #nl"), "> Geo: run channel #nl removed");
+  EXPECT_EQ(run("filter geo run channel remove #nl"), "> Geo: run channel #nl not listed");
+  EXPECT_EQ(run("filter geo run off"), "> Geo: run off");
+  EXPECT_EQ(status(), "> Geo: run off");
+}
+
+TEST_F(GeoRunTest, OffByDefault) {
+  FsMock empty{true};
+  Filter fresh{acl, clock};
+  ASSERT_TRUE(fresh.load(&empty));
+  EXPECT_EQ(run(fresh, "filter geo run"), "> Geo: run off");
+  run("filter geo run off");
+  amsterdam(40);
+  EXPECT_TRUE(passes());
+}
+
+TEST_F(GeoRunTest, SaysWhenTheGeofenceItselfIsOff) {
+  run("filter geo off");
+  EXPECT_EQ(status().find("> Geo: run inactive, fast "), 0u) << status();
+  for (int i = 0; i < 40; i++) EXPECT_TRUE(forwards(groupText("Public", PATH_AMS, 2)));
+}
+
+TEST_F(GeoRunTest, LongestRepliesFit) {
+  run("filter geo run channel remove Public");
+  for (char c = '1'; c <= '4'; c++)
+    run((std::string("filter geo run channel add #") + std::string(29, 'a') + c).c_str());
+  run("filter geo run fast 100 60");
+  run("filter geo run slow 100 120");
+  for (int i = 0; i < 101; i++) forwards(groupText("Public", PATH_AMS, 2));
+  g_mock_millis += 59 * 60000;
+  EXPECT_EQ(status().find("> Geo: run ACTIVE 59m, fast 100/60m now 100+, slow 100/120m now 100+, dropped 0, runs 1, ch #"), 0u)
+      << status();
+  EXPECT_NE(status().find(" +"), std::string::npos);  // marked as cut
+  EXPECT_NE(run("filter geo run channel").find("aaa4"), std::string::npos);
+}
+
+TEST_F(GeoRunTest, FilterDropsStartARunAndTheNearPerfectOneIsDropped) {
+  amsterdam(9);
+  EXPECT_TRUE(passes());
+  amsterdam(1);
+  EXPECT_FALSE(passes());
+  EXPECT_FALSE(passes());
+  EXPECT_EQ(status(), "> Geo: run ACTIVE 0m, fast 10/10m now 10, slow 20/30m now 13, dropped 2, runs 1, ch Public");
+  // the geofence's own numbers don't include them
+  EXPECT_EQ(filter.geo().counters().inside, 10u);
+  EXPECT_EQ(filter.geo().runDropped(), 2u);
+  // and the run is over by itself
+  g_mock_millis += 10 * 60000;
+  EXPECT_TRUE(passes());
+  EXPECT_EQ(status().find("> Geo: run idle, "), 0u) << status();
+}
+
+TEST_F(GeoRunTest, VolumeAloneStartsARun) {
+  for (int i = 0; i < 20; i++) EXPECT_TRUE(passes()) << i;
+  EXPECT_FALSE(passes());
+  // what the block itself drops counts as volume, not as a recognised hit
+  EXPECT_EQ(status(), "> Geo: run ACTIVE 0m, fast 10/10m now 0, slow 20/30m now 21, dropped 1, runs 1, ch Public");
+  for (int m = 0; m < 60; m++) {  // it goes on as long as they keep coming
+    g_mock_millis += 60000;
+    EXPECT_FALSE(passes()) << m;
+  }
+  EXPECT_NE(status().find("fast 10/10m now 0,"), std::string::npos) << status();
+  g_mock_millis += 30 * 60000;
+  EXPECT_TRUE(passes());
+}
+
+TEST_F(GeoRunTest, OtherChannelsAndRoutesGetThrough) {
+  amsterdam(10);
+  EXPECT_FALSE(passes());
+  EXPECT_TRUE(passes("#test"));
+  EXPECT_TRUE(forwards(groupText("Public", {0xcc, 0x01, 0xcc, 0x02}, 2)));   // not through Amsterdam
+  EXPECT_TRUE(forwards(groupText("Public", {0xcc, 0x01, 0xdd, 0xdd}, 2)));   // unknown hop
+  run("filter geo run channel add #test");
+  EXPECT_FALSE(passes("#test"));
+  run("filter geo run channel remove #test");
+  EXPECT_TRUE(passes("#test"));
+  run("filter geo run channel add *");
+  EXPECT_FALSE(passes("#test"));
+  mesh::Packet other = groupText("Public", PATH_GRN, 2);
+  other.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_ADVERT << PH_TYPE_SHIFT);
+  EXPECT_TRUE(forwards(other));  // channel messages only
+}
+
+TEST_F(GeoRunTest, WhichRulesCountAsHits) {
+  auto hits = [&]() { std::string s = status(); return atoi(s.c_str() + s.find("now ") + 4); };
+  // Public as the content rules know it; the natively mocked SHA-256 gives another hash byte
+  auto message = [&](std::vector<uint8_t> path) {
+    mesh::Packet p = groupText("Public", path, 2);
+    p.payload[0] = PUBLIC_CHANNEL_HASH;
+    return p;
+  };
+  const std::vector<uint8_t> north = {0xcc, 0x01, 0xcc, 0x02};
+  EXPECT_TRUE(forwards(message(north)));
+  run("filter loop on");
+  EXPECT_FALSE(forwards(message({0xcc, 0x01, 0xcc, 0x02, 0xcc, 0x01})));
+  EXPECT_EQ(hits(), 1);
+  run("filter path add cc02");
+  EXPECT_FALSE(forwards(message(north)));
+  EXPECT_EQ(hits(), 2);
+  run("filter path remove cc02");
+  run("filter text add hi");
+  EXPECT_FALSE(forwards(message(north)));
+  EXPECT_EQ(hits(), 3);
+  run("filter text remove hi");
+  run("filter sender add a");
+  EXPECT_FALSE(forwards(message(north)));
+  EXPECT_EQ(hits(), 4);
+  run("filter sender remove a");
+  run("filter forged run 2");
+  run("filter forged add cc01,cc02");
+  EXPECT_FALSE(forwards(message(north)));
+  EXPECT_EQ(hits(), 5);
+  run("filter forged clear");
+
+  // not: the hop limit, a blocked channel, 1-byte paths, the rate limit, or another packet type
+  run("filter hops 5 2");
+  EXPECT_FALSE(forwards(message(north)));
+  run("filter hops 5 63");
+  run("filter channel add #blocked");
+  EXPECT_FALSE(forwards(groupText("#blocked", north, 2)));
+  run("filter hash 2");
+  EXPECT_FALSE(forwards(groupText("Public", {0xcc, 0xcd}, 1)));
+  mesh::Packet loop = message({0xcc, 0x01, 0xcc, 0x02, 0xcc, 0x01});
+  loop.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_DATA << PH_TYPE_SHIFT);
+  EXPECT_FALSE(forwards(loop));
+  run("filter rate 5 1 60");
+  EXPECT_TRUE(forwards(message(north)));
+  EXPECT_FALSE(forwards(message(north)));
+  EXPECT_EQ(hits(), 5);
+}
+
+TEST_F(GeoRunTest, ADroppedMessageStillCountsAsVolume) {
+  run("filter path add aa01");
+  for (int i = 0; i < 20; i++) EXPECT_FALSE(passes());  // by the path rule, ahead of everything
+  run("filter geo run fast off");
+  run("filter path remove aa01");
+  EXPECT_FALSE(passes());
+  EXPECT_EQ(filter.geo().runDropped(), 1u);
+}
+
+TEST_F(GeoRunTest, DryRun) {
+  run("filter dryrun on");
+  for (int i = 0; i < 10; i++) EXPECT_TRUE(forwards(groupText("Public", PATH_AMS, 2)));
+  EXPECT_TRUE(passes());
+  EXPECT_EQ(filter.geo().runDropped(), 1u);
+}
+
+TEST_F(GeoRunTest, ClearStats) {
+  amsterdam(10);
+  EXPECT_FALSE(passes());
+  filter.resetStats();
+  EXPECT_EQ(filter.geo().runDropped(), 0u);
+  EXPECT_FALSE(passes());  // the run goes on
+}
+
+TEST_F(GeoRunTest, WorksWithThePrefixListAlone) {
+  filter.geo().setFullListSupported(false);
+  run("filter geo prefix add aa0100 aa0200");
+  run("filter geo on");
+  amsterdam(10);
+  EXPECT_FALSE(passes());
+  EXPECT_TRUE(forwards(groupText("Public", {0xcc, 0x01, 0xcc, 0x02}, 2)));
+  // a prefix shared with a repeater outside is not certain
+  run("filter geo prefix add aa0100:2");
+  EXPECT_TRUE(passes());
+}
+
+TEST_F(GeoRunTest, OldTimesDoNotComeBackAfterTheMillisWrap) {
+  amsterdam(10);
+  for (int i = 0; i < 50; i++) {  // 50 days without a channel message; the main loop goes on
+    g_mock_millis += 86400000u;
+    filter.geo().loop(&fs, millis());
+  }
+  EXPECT_TRUE(passes());
 }
 
 int main(int argc, char** argv) {

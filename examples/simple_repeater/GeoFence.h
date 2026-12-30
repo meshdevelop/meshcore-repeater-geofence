@@ -437,4 +437,21 @@ inline Result classify(const uint8_t* path, uint8_t hash_size, uint8_t hop_count
   return classifyWithJump(path, hash_size, hop_count, FullListLookup(list, circle), jump_km);
 }
 
+// Whether the packet certainly came through the circle: at least one hop, anywhere
+// in the path, whose candidates all lie inside it. For the run block
+// (GeoFenceRun.h), which looks at where a packet has been, not where it started.
+template <typename Lookup>
+bool passesInside(const uint8_t* path, uint8_t hash_size, uint8_t hop_count, const Lookup& lk) {
+  if (path == nullptr || hash_size < 2 || hash_size > PREFIX_LEN || !lk.ready()) return false;
+  if (hop_count > MAX_HOPS) hop_count = MAX_HOPS;
+  for (int h = 0; h < hop_count; h++) {
+    Candidate found[MAX_CANDIDATES];
+    int count = lk.candidates(path + (size_t)h * hash_size, hash_size, found, MAX_CANDIDATES);
+    bool inside = count > 0;
+    for (int i = 0; i < count && inside; i++) inside = lk.inside(found[i]);
+    if (inside) return true;
+  }
+  return false;
+}
+
 }  // namespace GeoFence

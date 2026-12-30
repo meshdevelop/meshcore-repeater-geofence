@@ -272,12 +272,32 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
   v.geo_fetch_detail = "new list unknown format 0123456789012";  // 39 chars, the buffer's limit
   v.geo_checked = v.geo_judged = v.geo_dropped = v.geo_heading_out = v.geo_jump = 4294967295u;
   v.geo_jump_km = 299.9f;
+  v.geo_run_enabled = true;
+  v.geo_run_dropped = v.geo_run_count = 4294967295u;
   size_t with = render(v).size();
   printf("worst-case filter payload: %u bytes without, %u with the geofence (buffer %u)\n", (unsigned)without,
          (unsigned)with, (unsigned)PUBLISH_BUFFER);
-  EXPECT_LT(with - without, 400u);
+  EXPECT_LT(with - without, 500u);
   EXPECT_LT(with, PUBLISH_BUFFER);
+}
 
+TEST(GeofenceMqtt, RunBlockOnlyWhenOn) {
+  MQTTFilterStatsView v;
+  envelope(v);
+  geo(v);
+  JsonDocument off;
+  ASSERT_FALSE(deserializeJson(off, render(v)));
+  EXPECT_TRUE(off["geo"]["run"].isNull());
+  v.geo_run_enabled = true;
+  v.geo_run_active = true;
+  v.geo_run_dropped = 23;
+  v.geo_run_count = 2;
+  JsonDocument doc;
+  ASSERT_FALSE(deserializeJson(doc, render(v)));
+  EXPECT_TRUE(doc["geo"]["run"]["active"].as<bool>());
+  EXPECT_EQ(doc["geo"]["run"]["dropped"].as<int>(), 23);
+  EXPECT_EQ(doc["geo"]["run"]["runs"].as<int>(), 2);
+  EXPECT_EQ(doc["geo"]["dropped"].as<int>(), 12);  // not part of it
 }
 
 int main(int argc, char** argv) {

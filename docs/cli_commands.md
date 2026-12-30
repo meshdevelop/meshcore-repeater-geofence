@@ -701,6 +701,11 @@ filter whitelist on
 - `filter geo channel add|remove <Public|#name|*>`
 - `filter geo jump` — made-up hops in front of the path: the distance, and drops
 - `filter geo jump on|off|<km>` — off by default; `on` is 25 km
+- `filter geo run` — block the area during a spam run: whether one is going on, both counts, and drops
+- `filter geo run on|off` — off by default
+- `filter geo run fast <count> <min>` / `fast off` — messages dropped by a spam rule; default 10 in 10 minutes (count 3-100, 1-60 minutes)
+- `filter geo run slow <count> <min>` / `slow off` — messages through the circle, dropped or not; default 20 in 30 minutes (count 3-100, 1-120 minutes)
+- `filter geo run channel [list|add|remove] <Public|#name|*>` — where it drops, up to 4; default Public. Apart from `filter geo channel`
 - `filter geo prefix` — the prefix list: entries, limit, CRC
 - `filter geo prefix add <hex>[:2|:3] ...` — add (or change the flag of) prefixes
 - `filter geo prefix remove <hex> ...`
@@ -718,6 +723,8 @@ filter whitelist on
 
 **Replies:**
 - `filter geo jump` → `> Geo: jump 25km, dropped 3`, or `> Geo: jump off`; out of range → `> Geo: error use jump on, off or 10-300 km`; without the full list → `> Geo: jump not supported on this build`
+- `filter geo run` → `> Geo: run idle, fast 10/10m now 2, slow 20/30m now 7, dropped 0, runs 0, ch Public`, during a run `> Geo: run ACTIVE 12m, fast 10/10m now 18, ...`, with the geofence off or without a list `> Geo: run inactive, fast ...`, or `> Geo: run off`. `now 100+` is 100 or more; a trigger that is off shows as `fast off`; ` +` at the end means more channels than fit. `run on`, `fast` and `slow` answer with the same line. Out of range → `> Geo: error use run fast off or <3-100> <1-60 min>`
+- `filter geo run channel` → `> Geo: run channels Public,#nl`; `add` / `remove` → `> Geo: run channel #nl added` / `removed` / `already listed` / `not listed`
 - `filter geo prefix` → `> Geo: prefix list 3 of 256, crc 16f40913`
 - `filter geo prefix add ...` → `> Geo: prefix list 3 of 256, added 3` (`, changed 1` when a flag changed)
 - `filter geo prefix remove ...` → `> Geo: prefix list 2 of 256, removed 1` (`, not listed 1` for prefixes that weren't)

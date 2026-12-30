@@ -1952,7 +1952,7 @@ filter geo channel              # > Geo: channels * (all group texts), Public,#t
 
 **How a path is judged.** Each hop hash is looked up in a list of repeater locations (`/geofence.bin`, the `repeaters.bin` published by `meshdevelop/meshcore-repeater-locations`; prefix plus coordinates of the repeaters on the MeshCore map in and around the Netherlands). A hop whose matches are all inside the circle votes inside, all outside votes outside. A hop with matches on both sides is settled by its nearest hop with a single match (within 80 km, and at least twice as close as the other candidate); failing that, hop 1 votes inside, later hops don't vote. The first three voting hops decide by majority; a tie, or no vote, keeps the packet. Exception: when the first voting hop is inside and each next one lies further from the centre (each on a single location), the route heads out of the circle and the packet is dropped, even if most of those hops are already outside: unknown first hops would otherwise shift the vote to where a packet has left a small circle. Not with the prefix list, which has no coordinates. A 3-byte hop 1 that matches exactly one repeater decides alone. A hash that occurs twice in one path is a forged prefix: it counts once, and only towards inside. 1-byte paths are not judged: a 1-byte hash matches repeaters everywhere.
 
-**Made-up hops in front (`filter geo jump`, off by default).** A sender writes the start of the path itself, and can put repeaters from another area in front of the real path. The step from there to where the packet really entered is one no radio link makes. With `filter geo jump on`, a path that is kept as a whole is judged again from the hop behind every step longer than the set distance (25 km); one that then starts inside the circle is dropped. The step is measured between two consecutive hops with a known location, taking the nearest of their possible matches, so a doubtful one counts as short; each hop without a location in between allows the distance once more. At least two hops must come before the step, so that one repeater with a wrong location on the map does no harm. On 28/29 December 2026 it caught all 12 spam messages in 583 channel messages, plus 18 ordinary ones that carried the same kind of made-up path (probably resent by the spammer), and none of the other 553. With 20 km, 12 of those were dropped too; with 30 km, one spam message was relayed. It needs coordinates, so it does nothing with the prefix list, and it cannot see made-up hops close to the circle or without a location.
+**Made-up hops in front (`filter geo jump`, off by default).** A sender writes the start of the path itself, and can put repeaters from another area in front of the real path. The step from there to where the packet really entered is one no radio link makes. With `filter geo jump on`, a path that is kept as a whole is judged again from the hop behind every step longer than the set distance (25 km); one that then starts inside the circle is dropped. The step is measured between two consecutive hops with a known location, taking the nearest of their possible matches, so a doubtful one counts as short; each hop without a location in between allows the distance once more. At least two hops must come before the step, so that one repeater with a wrong location on the map does no harm. On 28/29 December 2026 it caught all 12 spam messages in 583 channel messages, plus 18 messages of others that the spammer had resent with the same kind of made-up path, and none of the other 553. With 20 km, 12 of those were dropped too; with 30 km, one spam message was relayed. It needs coordinates, so it does nothing with the prefix list, and it cannot see made-up hops close to the circle or without a location.
 
 ```
 filter geo jump on       # > Geo: jump 25km, dropped 0
@@ -1960,6 +1960,24 @@ filter geo jump 40       # another distance, 10-300 km
 filter geo jump          # > Geo: jump 40km, dropped 3   (part of the geofence's drops)
 filter geo jump off      # > Geo: jump off
 ```
+
+**During a spam run (`filter geo run`, off by default).** Some made-up starts lie close enough to the circle to pass both the vote and the jump rule. They usually come in the middle of spam that is recognised. A run is on while at least one of two running counts is reached:
+
+* **fast** (10 in 10 minutes): group texts dropped by a spam rule: loop, path, made-up hops, geofence, sender or text. Not the hop limit, path hash size, rate limits, malformed, age, SNR, airtime gate or channel lists, which also hit ordinary traffic.
+* **slow** (20 in 30 minutes): group texts that came through the circle, dropped or not. This needs no rule to recognise anything.
+
+While it is on, a group text on a run channel is dropped when it came through the circle: at least one hop, anywhere in the path, whose possible matches all lie inside. With the prefix list: a hop on the list without a flag for that hash size. This check comes last, right before the rate limit, so whatever another rule drops is counted there.
+
+What the block itself drops counts for `slow` but never for `fast`, so a run ends by itself once the messages stop coming, at most one `slow` window later. The message being judged doesn't count for its own verdict. Both counts cover all channels, whatever the run channels are, and live in RAM: a reboot starts at zero, and so does `run off`. `clear stats` resets `dropped` and `runs`, not a run that is going on.
+
+```
+filter geo run on                 # > Geo: run idle, fast 10/10m now 0, slow 20/30m now 0, dropped 0, runs 0, ch Public
+filter geo run channel add #nl    # > Geo: run channel #nl added   (its own list, up to 4)
+filter geo run slow 25 60         # another count and number of minutes; 'slow off' leaves only fast
+filter geo run                    # > Geo: run ACTIVE 12m, fast 10/10m now 18, slow 25/60m now 41, dropped 23, runs 2, ch Public,#nl
+```
+
+Its drops are not part of the counts in `filter geo` and `filter stats geo`: those paths were judged and kept. On 2,430 group texts of 28-30 December 2026, 1,063 of them spam, the geofence with the jump rule and the loop check missed 26 and dropped 27 genuine ones; with the run block on Public, #nl and #nederland that was 11 and 35. It misses the start of a run and a slow trickle, and genuine messages through the area are lost while it lasts.
 
 **What it touches.** Only flood group texts on a listed channel (matched on the hash byte and the MAC, like the channel block list), with a 2- or 3-byte path. With `*` listed, every flood group text counts, private channels included: the verdict rests on the path, which is outside the encryption, so no key is needed. The named channels stay in the list and are judged like the rest; they apply on their own again once `*` is removed, and `*` takes one of the 4 slots. Group data (`GRP_DATA`), direct messages and every other type are never touched. It runs after the channel block list and before the content rules, so it needs no decryption. Drops go through the same path as every other rule: `filter dryrun on` counts them without dropping, and they add to the saved airtime. With `filter off` the geofence is off too.
 
@@ -2299,6 +2317,7 @@ circle is not published.
 | `geo.checked` / `judged` | Group texts on a watched channel (any channel with `*`) with a 2- or 3-byte path, and those of which at least one hop could be placed. |
 | `geo.heading_out` | Part of `geo.dropped`: routes that started inside and headed straight out of the circle, dropped although most of their voting hops were outside. |
 | `geo.jump_km` / `jump` | `filter geo jump`: the distance, and the part of `geo.dropped` it caught. Absent while it is off and has caught nothing. |
+| `geo.run` | `filter geo run`: `active` (a spam run is going on), `dropped` and `runs`, since boot or `clear stats`. Not part of `geo.dropped`. Absent while it is off. |
 
 Counters reset with `clear stats` and on reboot, like the others.
 
