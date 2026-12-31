@@ -1,8 +1,9 @@
-name: rmb build (Heltec V4 Observer, SenseCAP Solar repeater)
+name: rmb build (Heltec V4 Observer and repeater, SenseCAP Solar repeater)
 
 # Fork workflow for meshdevelop/meshcore-repeater-geofence. Builds the Heltec V4
-# repeater observer (geofence + loop check) and the SenseCAP Solar repeater (nRF52:
-# geofence prefix list + loop check), tagged -rmb. `ota update` on the Heltec V4 gets the
+# repeater observer (geofence + loop check), the plain Heltec V4 repeater for sites without
+# Wi-Fi (no MQTT; geofence prefix list by CLI, like the SenseCAP) and the SenseCAP Solar
+# repeater (nRF52: geofence prefix list + loop check), tagged -rmb. `ota update` on the Heltec V4 gets the
 # latest release of this fork from GitHub Pages (FORK_OTA_URL), never an official DMC build. A release rmb-v<version> (e.g. rmb-v1.19.0.1)
 # with the firmware files is published for a pushed tag rmb-v<version>, or by
 # "Run workflow" with `release` filled in: then Actions creates the tag itself, on
@@ -52,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [heltec_v4_repeater_observer_mqtt, SenseCap_Solar_repeater]
+        env: [heltec_v4_repeater_observer_mqtt, heltec_v4_repeater, SenseCap_Solar_repeater]
     env:
       BUILD_ENV: ${{ matrix.env }}
       # Where `ota update` looks; the `ota` job publishes each release there.
@@ -86,7 +87,7 @@ jobs:
           FORK_TAG: -rmb
           # ESP32 only: its -UCFG_DEBUG breaks the nRF52 framework (rtos.cpp needs CFG_DEBUG);
           # the SenseCAP variant has its debug flags commented out anyway.
-          DISABLE_DEBUG: ${{ matrix.env == 'heltec_v4_repeater_observer_mqtt' && '1' || '' }}
+          DISABLE_DEBUG: ${{ startsWith(matrix.env, 'heltec_v4_') && '1' || '' }}
         run: |
           bash build.sh build-firmware "$BUILD_ENV"
           ls -l out/
@@ -122,7 +123,7 @@ jobs:
       - uses: actions/checkout@v7   # for RELEASE_NOTES.md
       - uses: actions/download-artifact@v8
         with:
-          pattern: firmware-heltec_v4_repeater_observer_mqtt  # SenseCAP withdrawn, see the top
+          pattern: firmware-heltec_v4_repeater*  # observer and plain repeater; SenseCAP withdrawn, see the top
           merge-multiple: true
           path: out
 
@@ -150,12 +151,14 @@ jobs:
 
           **Heltec V4 MQTT observer** (heltec_v4_repeater_observer_mqtt-*): geofence and loop check. From v1.19.0.10 on, \`ota update\` installs the latest release of this fork. From an older version, upload the plain .bin with \`start ota\`. For a first install, flash *-merged.bin at 0x0 by cable.
 
+          **Heltec V4 repeater** (heltec_v4_repeater-*): for sites without Wi-Fi. The same filters, but no MQTT or Wi-Fi setup; the geofence uses the prefix list, filled by CLI (\`filter geo prefix\`), so there is no impossible-jump check. No \`ota update\`: update with \`start ota\` or by cable. For a first install, flash *-merged.bin at 0x0 by cable.
+
           **SenseCAP Solar repeater**: not included. The build is withdrawn while a failed first flash is investigated; do not flash the SenseCAP files from v1.19.0.5 or v1.19.0.6.
           NOTES
           gh release create "${tag}" out/*.bin \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
-            --title "${tag} (Heltec V4 Observer; unofficial)" \
+            --title "${tag} (Heltec V4 Observer and repeater; unofficial)" \
             --notes-file notes.md
 
   # `ota update` files on GitHub Pages: the latest release only, it replaces the previous
