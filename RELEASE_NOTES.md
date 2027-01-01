@@ -6,6 +6,7 @@ GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
 ## v1.19.0.14
 
+- **Less memory used, Heltec V4 observer only:** once the web panel has been used, it keeps 8 KB less memory. `get mqtt.stacks` shows how much room it has left, behind `a=`.
 - **Changed, plain Heltec V4 repeater only:** it now refuses `filter geo <lat> <lon> <km>` and `filter geo jump`. They need the full repeater list, which this build can't download, so they did nothing there. Use the prefix list: `filter geo prefix add ...`, then `filter geo on`.
 
 ## v1.19.0.13
