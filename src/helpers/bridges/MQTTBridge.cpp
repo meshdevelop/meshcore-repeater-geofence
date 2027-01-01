@@ -5,10 +5,12 @@
 #include "../NtpClockSync.h"
 #include "../NtpSyncPolicy.h"
 #include "../NtpValidation.h"
+#include "../MQTTFrequencyError.h"
 #include "../MQTTMessageBuilder.h"
 #include "../ObserverSelfHealRtc.h"
 #include "../MQTTNeighborsPolicy.h"
 #include "../MQTTPacketQueuePolicy.h"
+#include "../MQTTReceptionTime.h"
 #include "../MQTTReplyFormat.h"
 #include "../MQTTRuntimeBufferLifecycle.h"
 #include "../MQTTTopicRouter.h"
@@ -4348,6 +4350,13 @@ void MQTTBridge::sendPacket(mesh::Packet *packet) {
   queuePacket(packet, true);
 }
 
+// DMC: when the radio had a queued packet. Asked again for each try, so a clock that was set meanwhile counts.
+static struct timeval receptionTime(unsigned long queued_ms) {
+  struct timeval now;
+  gettimeofday(&now, nullptr);
+  return mqttReceptionTime(now, static_cast<uint32_t>(millis()), static_cast<uint32_t>(queued_ms));
+}
+
 void MQTTBridge::processPacketQueue() {
   #ifdef ESP_PLATFORM
   // Use FreeRTOS queue
@@ -4435,12 +4444,13 @@ void MQTTBridge::processPacketQueue() {
       _last_raw_timestamp = millis();
     }
 
+    const struct timeval heard = receptionTime(queued.timestamp);   // DMC
     bool packet_eligible = false;
     bool packet_published = publishPacket(&queued.packet_copy, queued.is_tx,
-                                          packet_eligible,
+                                          packet_eligible, heard,
                                           queued.has_raw_data ? queued.raw_data : nullptr,
                                           queued.has_raw_data ? queued.raw_len  : 0,
-                                          queued.snr, queued.rssi);
+                                          queued.snr, queued.rssi, queued.freq_error);
     taskYIELD();  // allow higher-priority tasks to run between packet publishes
 
     // Publish raw if enabled (live from prefs so `set mqtt.raw` applies without
@@ -4448,7 +4458,7 @@ void MQTTBridge::processPacketQueue() {
     bool raw_eligible = false;
     bool raw_published = false;
     if (_obs->mqtt_raw_enabled) {
-      raw_published = publishRaw(&queued.packet_copy, raw_eligible);
+      raw_published = publishRaw(&queued.packet_copy, raw_eligible, heard);
     }
 
     // Decide intentional completion once across the entire queue item. An
@@ -4570,19 +4580,20 @@ void MQTTBridge::processPacketQueue() {
       _last_raw_timestamp = millis();
     }
 
+    const struct timeval heard = receptionTime(queued.timestamp);   // DMC
     bool packet_eligible = false;
     bool packet_published = publishPacket(&queued.packet_copy, queued.is_tx,
-                                          packet_eligible,
+                                          packet_eligible, heard,
                                           queued.has_raw_data ? queued.raw_data : nullptr,
                                           queued.has_raw_data ? queued.raw_len  : 0,
-                                          queued.snr, queued.rssi);
+                                          queued.snr, queued.rssi, queued.freq_error);
     // No taskYIELD() on non-ESP32 platforms (non-FreeRTOS, cooperative scheduling not needed)
 
     // Live from prefs so `set mqtt.raw` applies without a bridge restart.
     bool raw_eligible = false;
     bool raw_published = false;
     if (_obs->mqtt_raw_enabled) {
-      raw_published = publishRaw(&queued.packet_copy, raw_eligible);
+      raw_published = publishRaw(&queued.packet_copy, raw_eligible, heard);
     }
 
     // Decide intentional completion once across the entire queue item. An
@@ -4822,8 +4833,9 @@ bool MQTTBridge::publishStatus() {
 
 bool MQTTBridge::publishPacket(mesh::Packet* packet, bool is_tx,
                                 bool& has_eligible_target,
+                                const struct timeval& heard,
                                 const uint8_t* raw_data, int raw_len,
-                                float snr, float rssi) {
+                                float snr, float rssi, int32_t freq_error) {
   has_eligible_target = false;
   if (!packet) return false;
 
@@ -4896,14 +4908,14 @@ bool MQTTBridge::publishPacket(mesh::Packet* packet, bool is_tx,
     float score = (_radio && !is_tx) ? _radio->packetScore(snr, raw_len) : NAN;
     len = MQTTMessageBuilder::buildPacketJSONFromRaw(
       _json_scratch_doc,
-      raw_data, raw_len, packet, is_tx, _origin, origin_id,
+      raw_data, raw_len, packet, is_tx, _origin, origin_id, heard,
       snr, rssi, score, _timezone, active_buffer, active_buffer_size
     );
   } else if (!is_tx && _last_raw_data && _last_raw_len > 0 && (millis() - _last_raw_timestamp) < 1000) {
     float score = _radio ? _radio->packetScore(_last_snr, _last_raw_len) : NAN;
     len = MQTTMessageBuilder::buildPacketJSONFromRaw(
       _json_scratch_doc,
-      _last_raw_data, _last_raw_len, packet, is_tx, _origin, origin_id,
+      _last_raw_data, _last_raw_len, packet, is_tx, _origin, origin_id, heard,
       _last_snr, _last_rssi, score, _timezone, active_buffer, active_buffer_size
     );
   } else {
@@ -4920,13 +4932,13 @@ bool MQTTBridge::publishPacket(mesh::Packet* packet, bool is_tx,
       float score = (_radio && !is_tx) ? _radio->packetScore(snr, rlen) : NAN;
       len = MQTTMessageBuilder::buildPacketJSONFromRaw(
         _json_scratch_doc,
-        reconstructed, rlen, packet, is_tx, _origin, origin_id,
+        reconstructed, rlen, packet, is_tx, _origin, origin_id, heard,
         snr, rssi, score, _timezone, active_buffer, active_buffer_size
       );
     } else {
       len = MQTTMessageBuilder::buildPacketJSON(
         _json_scratch_doc,
-        packet, is_tx, _origin, origin_id, _timezone, active_buffer, active_buffer_size
+        packet, is_tx, _origin, origin_id, heard, _timezone, active_buffer, active_buffer_size
       );
     }
   }
@@ -4934,15 +4946,24 @@ bool MQTTBridge::publishPacket(mesh::Packet* packet, bool is_tx,
   if (len > 0) {
     bool published = false;
     char topic[128];
-    for (int i = 0; i < RUNTIME_MQTT_SLOTS; i++) {
-      // Eligibility already proved this slot's topic builds; rebuilding it is
-      // one snprintf, cheaper than carrying a RUNTIME_MQTT_SLOTS x 128 topic
-      // cache on the MQTT task's 8 KB stack alongside the JSON buffer.
-      if ((eligible_slots & static_cast<uint8_t>(1u << i)) != 0 &&
-          _slots[i].enabled && _slots[i].client && _slots[i].connected) {
-        if (buildTopicForSlot(i, MSG_PACKETS, topic, sizeof(topic))) {
-          if (publishToSlot(i, topic, active_buffer, (size_t)len, false)) {
-            published = true;
+    // DMC: the message with the frequency error goes last, so the other brokers get it as it always was.
+    const uint8_t error_slots = eligible_slots & mqttFrequencyErrorSlots(_obs, RUNTIME_MQTT_SLOTS);
+    for (int with_error = 0; with_error < 2; with_error++) {
+      if (with_error) {
+        if (!error_slots) break;
+        len = mqttAddFrequencyError(active_buffer, (size_t)len, active_buffer_size, freq_error);
+      }
+      for (int i = 0; i < RUNTIME_MQTT_SLOTS; i++) {
+        if (((error_slots >> i) & 1) != with_error) continue;
+        // Eligibility already proved this slot's topic builds; rebuilding it is
+        // one snprintf, cheaper than carrying a RUNTIME_MQTT_SLOTS x 128 topic
+        // cache on the MQTT task's 8 KB stack alongside the JSON buffer.
+        if ((eligible_slots & static_cast<uint8_t>(1u << i)) != 0 &&
+            _slots[i].enabled && _slots[i].client && _slots[i].connected) {
+          if (buildTopicForSlot(i, MSG_PACKETS, topic, sizeof(topic))) {
+            if (publishToSlot(i, topic, active_buffer, (size_t)len, false)) {
+              published = true;
+            }
           }
         }
       }
@@ -4956,7 +4977,7 @@ bool MQTTBridge::publishPacket(mesh::Packet* packet, bool is_tx,
   return false;
 }
 
-bool MQTTBridge::publishRaw(mesh::Packet* packet, bool& has_eligible_target) {
+bool MQTTBridge::publishRaw(mesh::Packet* packet, bool& has_eligible_target, const struct timeval& heard) {
   has_eligible_target = false;
   if (!packet) return false;
 
@@ -4984,7 +5005,7 @@ bool MQTTBridge::publishRaw(mesh::Packet* packet, bool& has_eligible_target) {
 
   int len = MQTTMessageBuilder::buildRawJSON(
     _json_scratch_doc,
-    packet, _origin, origin_id, _timezone, active_buffer, active_buffer_size
+    packet, _origin, origin_id, heard, _timezone, active_buffer, active_buffer_size
   );
 
   if (len > 0) {
@@ -5190,6 +5211,7 @@ void MQTTBridge::queuePacket(mesh::Packet* packet, bool is_tx) {
   queued.is_tx = is_tx;
   queued.snr = 0.0f;
   queued.rssi = 0.0f;
+  queued.freq_error = MQTT_FREQ_ERROR_UNKNOWN;
 
   // Consume staged raw data (written by storeRawRadioData() on Core 1, same call sequence).
   // No mutex needed — both sites run on Core 1 before xQueueSend() crosses the core boundary.
@@ -5201,6 +5223,7 @@ void MQTTBridge::queuePacket(mesh::Packet* packet, bool is_tx) {
     }
     queued.snr          = _staged_snr;
     queued.rssi         = _staged_rssi;
+    queued.freq_error   = _staged_freq_error;
     _staged_raw_valid   = false;  // consumed; cleared before xQueueSend
   } else if (is_tx) {
     // For TX packets, snapshot the exact serialized wire bytes at enqueue time so
@@ -5258,6 +5281,7 @@ void MQTTBridge::queuePacket(mesh::Packet* packet, bool is_tx) {
   queued.is_tx = is_tx;
   queued.snr = 0.0f;
   queued.rssi = 0.0f;
+  queued.freq_error = MQTT_FREQ_ERROR_UNKNOWN;
 
   if (!is_tx && _staged_raw_valid) {
     if (_staged_raw_len <= (int)sizeof(queued.raw_data)) {
@@ -5267,6 +5291,7 @@ void MQTTBridge::queuePacket(mesh::Packet* packet, bool is_tx) {
     }
     queued.snr          = _staged_snr;
     queued.rssi         = _staged_rssi;
+    queued.freq_error   = _staged_freq_error;
     _staged_raw_valid   = false;
   } else if (is_tx) {
     // Mirror ESP32 path: persist serialized TX bytes directly in queue entry.
@@ -5310,6 +5335,7 @@ void MQTTBridge::storeRawRadioData(const uint8_t* raw_data, int len, float snr, 
     _staged_raw_len   = len;
     _staged_snr       = snr;
     _staged_rssi      = rssi;
+    if (!_radio || !_radio->getLastFrequencyError(_staged_freq_error)) _staged_freq_error = MQTT_FREQ_ERROR_UNKNOWN;
     _staged_raw_valid = true;
     MQTT_DEBUG_PRINTLN("Stored raw radio data: %d bytes, SNR=%.1f, RSSI=%.1f", len, snr, rssi);
   }

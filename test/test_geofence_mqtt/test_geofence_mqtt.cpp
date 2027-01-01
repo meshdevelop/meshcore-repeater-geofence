@@ -10,7 +10,7 @@
 
 #include "helpers/MQTTFilterStatsJson.h"
 
-static const size_t PUBLISH_BUFFER = 12288;   // MQTTBridge::FILTER_JSON_BUFFER_SIZE
+static const size_t PUBLISH_BUFFER = 13312;   // MQTTBridge::FILTER_JSON_BUFFER_SIZE
 
 static void envelope(MQTTFilterStatsView& v) {
   v.origin = "repeater-1";
@@ -89,15 +89,14 @@ static void heavy(MQTTFilterStatsView& v) {
   v.path_count = 8;
   v.sender_total = 4294967295u;
   v.text_total = 4294967295u;
-  // worst case: every pattern at its full length (sender 15, text 23 chars)
+  // worst case: every pattern at its full length (sender 48, text 64 chars), all backslashes
+  static const std::string longest_name(48, '\\'), longest_text(64, '\\');
   static const char* snames[] = { "SpamBot12345678", "Bot*[a-z]{2,9}$", "Alice|Bob|Caro", "Dave[0-9]{1,4}x",
                                   "Erin.{2,8}abcde", "Frank\\|Bot1234", "Grace[^a-z]xyzw", "Heidi{2,3}abcde" };
-  static const char* tpats[] = { "^BEACON[0-9]{2,8}abcdef", "RX_in_place_report_1234", "spam|eggs|ham|bacon|sp",
-                                 "buy.{2,9}now_now_now_n", "sell[^a-z]{3}cheap_che", "crypto|nft|token|coins",
-                                 "^ID:[0-9a-f]{8}xxxxxxxx", "test_test_test_test_tes" };
+  v.senders_max = 64; v.texts_max = 64; v.senders_set = 64; v.texts_set = 64; v.rules_cut = 4294967295u;
   for (int i = 0; i < 8; i++) {
-    v.senders[i] = { snames[i], 65535, 100, 4294967295u, 4294967295u };
-    v.texts[i] = { tpats[i], 65535, 100, 4294967295u, 4294967295u };
+    v.senders[i] = { longest_name.c_str(), 65535, 100, 4294967295u, 4294967295u };
+    v.texts[i] = { longest_text.c_str(), 65535, 100, 4294967295u, 4294967295u };
   }
   v.sender_count = 8;
   v.text_count = 8;
@@ -155,6 +154,7 @@ static void heavy(MQTTFilterStatsView& v) {
   v.whitelist_limit_blocked = 256;
   v.path_first = 3; v.path_later = 4294967295u;
   v.forged_listed = 128; v.forged_run = 8; v.forged_total = 4294967295u;
+  v.forged_dm = false; v.forged_dm_total = 4294967295u;   // "false" is the longer word
   v.air_gate_enabled = true; v.air_gate_limit = 1000; v.air_gate_over = 32; v.air_gate_total = 4294967295u;
   v.key_total = 4294967295u;
   for (int i = 0; i < MQTTFilterStatsView::KEY_RULES; i++) {
@@ -278,7 +278,7 @@ TEST(GeoFenceMqtt, WorstCaseStillFitsThePublishBuffer) {
   printf("worst-case filter payload: %u bytes without, %u with the geofence (buffer %u)\n", (unsigned)without,
          (unsigned)with, (unsigned)PUBLISH_BUFFER);
   EXPECT_LT(with - without, 500u);
-  EXPECT_LT(with, PUBLISH_BUFFER);
+  EXPECT_LT(with + 256, PUBLISH_BUFFER) << "under 256 bytes of margin";
 }
 
 TEST(GeofenceMqtt, RunBlockOnlyWhenOn) {

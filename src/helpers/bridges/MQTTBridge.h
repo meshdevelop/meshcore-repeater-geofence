@@ -106,7 +106,9 @@ public:
   // whitelist and its daily limit, unscoped hops, multipart, advert time, path
   // first, made-up hops, airtime gate and flow blocks) is ~10.2 KB; the bound, and a 1 KB margin for the next
   // rules, are asserted by test_mqtt_filter_stats_json.
-  static const size_t FILTER_JSON_BUFFER_SIZE = 12288;
+  // meshdevelop fork: 1 KB more than DMC's 12288, for the `geo` block (~0.5 KB) on top
+  // of their worst case of 11.8 KB; asserted by test_geofence_mqtt.
+  static const size_t FILTER_JSON_BUFFER_SIZE = 13312;
 
   // Node-config JSON buffer size, filled in place like the filter-stats one.
   // 6144: the worst case (owner_info of 119 characters that all need escaping,
@@ -264,6 +266,7 @@ private:
     bool is_tx;
     float snr;
     float rssi;
+    int32_t freq_error;           // DMC: Hz, or MQTT_FREQ_ERROR_UNKNOWN
     // Raw radio bytes embedded at enqueue time (Core 1), never shared across cores.
     // On non-PSRAM boards the queue is smaller (6 items) to offset the per-item cost.
     uint8_t raw_data[256];
@@ -416,6 +419,7 @@ private:
   int     _staged_raw_len   = 0;
   float   _staged_snr       = 0.0f;
   float   _staged_rssi      = 0.0f;
+  int32_t _staged_freq_error = 0;   // DMC
   bool    _staged_raw_valid = false;
 
   // Core 0-owned copy of the most recent raw data — written only by processPacketQueue()
@@ -668,9 +672,11 @@ private:
   void initializeNetworkInTask();  // Selected-link initialization moved to task
   #endif
   bool publishPacket(mesh::Packet* packet, bool is_tx, bool& has_eligible_target,
+                     const struct timeval& heard,
                      const uint8_t* raw_data = nullptr, int raw_len = 0,
-                     float snr = 0.0f, float rssi = 0.0f);
-  bool publishRaw(mesh::Packet* packet, bool& has_eligible_target);
+                     float snr = 0.0f, float rssi = 0.0f,
+                     int32_t freq_error = INT32_MIN);   // DMC: MQTT_FREQ_ERROR_UNKNOWN
+  bool publishRaw(mesh::Packet* packet, bool& has_eligible_target, const struct timeval& heard);
 #if defined(WITH_MQTT_NEIGHBORS)
   // Publishes the pending _neighbors_json_buffer to the neighbors topic of each
   // connected slot it is meant for. Runs on the MQTT task (Core 0) only.

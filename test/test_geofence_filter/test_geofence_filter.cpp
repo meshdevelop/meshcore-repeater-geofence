@@ -819,6 +819,14 @@ TEST_F(GeoRunTest, WhichRulesCountAsHits) {
   run("filter forged add cc01,cc02");
   EXPECT_FALSE(forwards(message(north)));
   EXPECT_EQ(hits(), 5);
+
+  // a direct message that `filter forged dm` drops: not a channel message, so no hit
+  run("filter forged dm on");
+  mesh::Packet dm = message(north);
+  dm.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT);
+  EXPECT_FALSE(forwards(dm));
+  EXPECT_EQ(hits(), 5);
+  run("filter forged dm off");
   run("filter forged clear");
 
   // not: the hop limit, a blocked channel, 1-byte paths, the rate limit, or another packet type
