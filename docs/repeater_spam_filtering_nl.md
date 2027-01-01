@@ -132,7 +132,7 @@ De CLI-regels voor de Amsterdamse cirkel (52.37 4.90, 15 km) worden dagelijks sa
 2. **Controle:** de laatste regel, `filter geo prefix`, antwoordt met het aantal en de CRC; die horen overeen te komen met de indexpagina.
 3. **Bijwerken:** de lijst werkt zichzelf niet bij. Geef af en toe `filter geo prefix` en stuur de regels van `geo/amsterdam-15/from-<crc>.txt` voor de CRC die je ziet: alleen de wijzigingen. Staat er voor die CRC geen bestand op de indexpagina, gebruik dan opnieuw `load.txt`. Klopt de CRC al, dan hoeft er niets te gebeuren.
 
-**Op de gewone Heltec V4-repeater** kun je `filter geo <lat> <lon> <km>` en `filter geo jump` beter niet gebruiken. Hij accepteert ze wel, maar zonder de volledige lijst doen ze niets: alleen de prefixlijst telt.
+**Op de gewone Heltec V4-repeater** kun je geen cirkel instellen met `filter geo <lat> <lon> <km>`, en ook `filter geo jump` niet gebruiken: voor allebei is de volledige lijst nodig. Let op met v1.19.0.13: die accepteert beide commando's wel, maar ze doen niets. Latere versies weigeren ze.
 
 Voor een andere cirkel maakt `scripts/geo_prefix_cmds.py` de regels uit de gepubliceerde `repeaters.csv`:
 

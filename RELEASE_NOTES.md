@@ -4,6 +4,10 @@ What changed in each release of this fork, newest first. The "rmb build" workflo
 puts the section of the version it releases at the top of the release notes on
 GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
+## v1.19.0.14
+
+- **Changed, plain Heltec V4 repeater only:** it now refuses `filter geo <lat> <lon> <km>` and `filter geo jump`. They need the full repeater list, which this build can't download, so they did nothing there. Use the prefix list: `filter geo prefix add ...`, then `filter geo on`.
+
 ## v1.19.0.13
 
 **After updating, check the memory:** run `ota check` and `filter geo update` once. This version needs about 10 KB more memory. If one of them complains about memory, please report it.

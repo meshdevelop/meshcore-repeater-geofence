@@ -2105,7 +2105,7 @@ filter geo list     # > Geo: list 6014, built 2026-12-06 12:41Z, checked 3h ago,
 
 The full list (~43 KB) needs PSRAM, and its download needs Wi-Fi. Boards without them, such as the nRF52-based SenseCAP Solar, judge with a **prefix list** instead: only the 3-byte prefixes of the repeaters *inside* the circle, up to 256, entered by CLI. The list itself is the circle, so `filter geo <lat> <lon> <km>` is refused on these builds, as are `filter geo list`, `update` and `url`.
 
-The plain Heltec V4 repeater (`heltec_v4_repeater`, no Wi-Fi setup) also judges with the prefix list, because it can't download the full one. It does have the memory for the full list, so it *accepts* `filter geo <lat> <lon> <km>` and `filter geo jump`, but neither does anything there: load the prefixes, then `filter geo on`.
+The plain Heltec V4 repeater (`heltec_v4_repeater`, no Wi-Fi setup) also judges with the prefix list, because it can't download the full one, and refuses the same commands. Exception: v1.19.0.13 still *accepts* `filter geo <lat> <lon> <km>` and `filter geo jump`, but neither does anything there. Load the prefixes, then `filter geo on`.
 
 **Published lists.** The daily build of `meshdevelop/meshcore-repeater-locations` publishes the CLI lines for the circles in its `circles.json` (for now `amsterdam-15`: 52.37 4.90, 15 km) under `geo/<circle>/`, with the count and CRC of each on [the index page](https://meshdevelop.github.io/meshcore-repeater-locations/):
 

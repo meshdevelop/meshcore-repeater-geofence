@@ -11,19 +11,13 @@
 //
 // Header-only so the native tests build it with Filter.cpp. Built on every board,
 // with what a board can carry: the full location list (GeoFence.h, ~43 KB in
-// PSRAM) only where there is memory for it, the download only on observer builds
-// with Wi-Fi, and everywhere the prefix list (GeoFencePrefix.h), filled by CLI.
+// PSRAM) only on ESP32 observer builds, which can download it over Wi-Fi, and
+// everywhere the prefix list (GeoFencePrefix.h), filled by CLI.
 // Where the full list is loaded it is used; otherwise the prefix list is.
 
 #define GEOFENCE_SUPPORTED 1  // the rule itself: every board
 
-#ifndef GEOFENCE_FULL_LIST
-  #if !defined(NRF52_PLATFORM) && !defined(STM32_PLATFORM) && !defined(RP2040_PLATFORM)
-    #define GEOFENCE_FULL_LIST 1
-  #else
-    #define GEOFENCE_FULL_LIST 0  // not enough memory: prefix list only
-  #endif
-#endif
+#include "GeoFenceBoard.h"  // GEOFENCE_FULL_LIST: the full list, or the prefix list only
 
 #if GEOFENCE_SUPPORTED
 

@@ -132,7 +132,7 @@ The CLI lines for the Amsterdam circle (52.37 4.90, 15 km) are published daily w
 2. **Check:** the last line, `filter geo prefix`, replies with the count and CRC; they should match the index page.
 3. **Updating:** the list doesn't update itself. Now and then, run `filter geo prefix`, and send the lines of `geo/amsterdam-15/from-<crc>.txt` for the CRC it shows: only the changes. If the index page has no file for that CRC, use `load.txt` again. When the CRC already matches, there is nothing to do.
 
-**On the plain Heltec V4 repeater**, don't set a circle with `filter geo <lat> <lon> <km>`, and don't use `filter geo jump`. It accepts both, but without the full list they do nothing: only the prefix list counts.
+**On the plain Heltec V4 repeater**, you can't set a circle with `filter geo <lat> <lon> <km>` or use `filter geo jump`: both need the full list. Be careful with v1.19.0.13: it accepts both commands, but they do nothing. Later versions refuse them.
 
 For another circle, `scripts/geo_prefix_cmds.py` makes the lines from the published `repeaters.csv`:
 
