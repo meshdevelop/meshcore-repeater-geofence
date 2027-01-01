@@ -37,7 +37,7 @@ The full command reference is in [packet_filter_reference.md](packet_filter_refe
 | Blocked channels, `filter channel add <#name>` | Drops group texts on that channel. | None | `filter stats channel` |
 | Blocked path prefixes, `filter path add <hex>` | Drops everything that came through a repeater whose ID starts with that prefix: for one upstream repeater that keeps injecting junk. | None | `filter stats path` |
 | Made-up hops, `filter forged add <hash,…>` | Drops channel messages whose first 3 hops are all on a list you enter. See [below](#made-up-hops-the-filter-for-one-spam-generator). | Empty list (off) | `filter stats forged` |
-| Sender and text rules, `filter sender add …`, `filter text add …` | Block, throttle (one per N seconds) or dose (a percentage) group texts by sender name or text pattern. Only on channels the repeater can read: Public plus the watch list (`filter watch add`). Allow exceptions with `filter allow add`. | None | `filter stats sender`, `filter stats text` |
+| Sender and text rules, `filter sender add …`, `filter text add …` | Block, throttle (one per N seconds) or dose (a percentage) group texts by sender name or text pattern. Only on channels the repeater can read: Public plus the watch list (`filter watch add`). Allow exceptions with `filter allow add`. Up to 64 of each from v1.19.0.13, 8 before that; `filter rules` shows how many are in use. | None | `filter stats sender`, `filter stats text` |
 | Malformed messages, `filter malformed on` | Drops Public group texts with a bad timestamp, structure, empty text or invalid UTF-8. | Off | `filter stats malformed` |
 | Message age, `filter age <minutes>` | Drops group texts stamped too far in the past or future (replays). Needs a correct repeater clock. | Off | `filter stats age` |
 | Minimum SNR, `filter snr <dB>` | Doesn't relay floods heard below that SNR. Careful at the edge of the mesh. | Off | `filter stats snr` |
@@ -62,6 +62,7 @@ filter dryrun off               # enforce
 - DMC measured the list against 30 days of channel messages: it catches 89% of this generator's spam, and 1 genuine message.
 - These are IDs of **real repeaters**. Remove the ones that real routes near you start with: `filter forged remove <hash>`.
 - The spammer can switch to other hops at any time. The list then stops working and needs replacing.
+- From v1.19.0.13, `filter forged dm on` also drops direct messages that start with 3 hops from the list. It is off by default: a direct message is encrypted, so the repeater can't see whether it is spam.
 
 How it compares with the geofence of this fork: [see part 2](#geofence-or-made-up-hops).
 
@@ -123,13 +124,15 @@ filter geo off                  # switch it off; the circle is kept
 
 **Statistics.** `filter stats geo`, for example `Geo stats: active, checked 78, judged 78, would drop 59, list 6071, …`: group texts considered, those whose path could be placed, and those that started inside the circle.
 
-**Availability.** The full location list needs the memory of an ESP32, and is only downloaded by observer builds with Wi-Fi. Other boards, such as the SenseCAP Solar (nRF52), use a **prefix list** instead: the 3-byte prefixes of the repeaters inside the circle (up to 256), entered by CLI. It judges paths the same way, and in a test it was slightly more lenient than the full list.
+**Availability.** The full location list needs the memory of an ESP32, and is only downloaded by observer builds with Wi-Fi. The plain Heltec V4 repeater and boards such as the SenseCAP Solar (nRF52) use a **prefix list** instead: the 3-byte prefixes of the repeaters inside the circle (up to 256), entered by CLI. It judges paths the same way, and in a test it was slightly more lenient than the full list.
 
 The CLI lines for the Amsterdam circle (52.37 4.90, 15 km) are published daily with the location list, on [the index page](https://meshdevelop.github.io/meshcore-repeater-locations/):
 
 1. **First time:** send the lines of [`geo/amsterdam-15/load.txt`](https://meshdevelop.github.io/meshcore-repeater-locations/geo/amsterdam-15/load.txt) as CLI commands, then `filter geo on`.
 2. **Check:** the last line, `filter geo prefix`, replies with the count and CRC; they should match the index page.
 3. **Updating:** the list doesn't update itself. Now and then, run `filter geo prefix`, and send the lines of `geo/amsterdam-15/from-<crc>.txt` for the CRC it shows: only the changes. If the index page has no file for that CRC, use `load.txt` again. When the CRC already matches, there is nothing to do.
+
+**On the plain Heltec V4 repeater**, don't set a circle with `filter geo <lat> <lon> <km>`, and don't use `filter geo jump`. It accepts both, but without the full list they do nothing: only the prefix list counts.
 
 For another circle, `scripts/geo_prefix_cmds.py` makes the lines from the published `repeaters.csv`:
 
@@ -141,7 +144,7 @@ Details in `docs/packet_filter_reference.md`, under "The prefix list".
 
 ### Made-up hops from elsewhere: the impossible jump
 
-*In this fork from v1.19.0.11, Heltec V4 only. Off by default.*
+*In this fork from v1.19.0.11, only on the Heltec V4 observer: it needs the full location list. Off by default.*
 
 Since 29 December 2026 the spammer puts 3 to 5 repeaters from a random area in front of the path, a different area for almost every message. Then the real path follows, and that still starts in Amsterdam. A message then seems to go from Limburg to Amsterdam in one hop, which no radio link does.
 
@@ -210,7 +213,7 @@ Both look at the first hops of a channel message, but they ask a different quest
 
 How much they overlap depends on the board, because the geofence works differently there:
 
-| | ESP32 with Wi-Fi (Heltec V4 observer) | nRF52 (such as the SenseCAP Solar; [build withdrawn for now](#getting-the-firmware)) |
+| | Full list: Heltec V4 observer (Wi-Fi) | Prefix list: plain Heltec V4 repeater, and nRF52 such as the SenseCAP Solar ([build withdrawn for now](#getting-the-firmware)) |
 | --- | --- | --- |
 | Geofence list | All known repeaters with their location | Only the prefixes of repeaters inside the circle |
 | Updating that list | By itself, daily | By hand, with CLI commands |
@@ -220,8 +223,8 @@ How much they overlap depends on the board, because the geofence works different
 
 **Which one?**
 
-- **ESP32:** use both. It costs the repeater almost nothing.
-- **nRF52:** use both as well. If you want only one, start with `filter forged`: it is quicker to load and lets normal messages from the area through.
+- **Full list:** use both. It costs the repeater almost nothing.
+- **Prefix list:** use both as well. If you want only one, start with `filter forged`: it is quicker to load and lets normal messages from the area through.
 - **Is the geofence still needed?** `filter forged` runs first, so with both on, `filter stats geo` counts only what `filter forged` missed. If that stays low for a few days, or turns out to be mostly genuine messages, consider `filter geo off`. The circle is kept, so `filter geo on` brings it back when the spammer changes his hops.
 
 ### Loop check: dropping packets that went round a loop
@@ -251,22 +254,26 @@ A Heltec V4 observer near Groningen, first overnight on a desk and then in a she
 
 ### Getting the firmware
 
-Releases are on the [releases page](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), for two boards:
+Releases are on the [releases page](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), for the Heltec V4 in two versions:
 
-> **⚠️ Do not flash the SenseCAP Solar build (14 Dec 2026).** The first SenseCAP Solar flashed with it (v1.19.0.5 or v1.19.0.6) seemed dead afterwards. The cause is being investigated, and the SenseCAP files are being withdrawn from the releases. If you already downloaded one, don't use it. The Heltec V4 build is not affected.
+- **Observer:** for a place with Wi-Fi. It keeps its repeater list up to date by itself, and can update over the internet.
+- **Plain repeater** (from v1.19.0.13): for a place without Wi-Fi. You fill and update the prefix list yourself.
+
+> **⚠️ Do not flash the SenseCAP Solar build (14 Dec 2026).** The first SenseCAP Solar flashed with it (v1.19.0.5 or v1.19.0.6) seemed dead afterwards. The cause is being investigated, and the SenseCAP files are being withdrawn from the releases. If you already downloaded one, don't use it. The Heltec V4 builds are not affected.
 
 | Board | Files | Fork additions | Installing |
 | --- | --- | --- | --- |
-| Heltec V4 MQTT observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence and loop check | From DMC's observer firmware, update over Wi-Fi with `start ota` and upload the plain `.bin` (not `-merged.bin`, which is for a cable flash). |
-| SenseCAP Solar repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefix list) and loop check | **Withdrawn: do not flash (see the warning above).** |
+| Heltec V4 MQTT observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence (full list), impossible jump, spam run block | From DMC's observer firmware, update over Wi-Fi with `start ota` and upload the plain `.bin` (not `-merged.bin`, which is for a cable flash). |
+| Heltec V4 repeater, without MQTT | `heltec_v4_repeater-…` | Geofence (prefix list), spam run block | For a first install, flash the `-merged.bin` at `0x0` by cable. Updating: `start ota` with the plain `.bin`, or by cable. |
+| SenseCAP Solar repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefix list), spam run block | **Withdrawn: do not flash (see the warning above).** |
 
-**Updating later.** From v1.19.0.10, the Heltec V4 can fetch new releases of this fork itself:
+**Updating later.** From v1.19.0.10, the Heltec V4 observer can fetch new releases of this fork itself:
 
 1. `ota check` shows whether there is a newer release. A new one can take about 10 minutes to show up.
 2. `ota update` downloads and installs it, and then restarts the repeater. Your settings are kept.
 3. `ver` shows the new version.
 
-The repeater needs an internet connection for this, but you can also give the commands over LoRa. It never updates by itself. On an older version, or if `ota update` doesn't work, use `start ota` as in the table.
+The repeater needs an internet connection for this, but you can also give the commands over LoRa. It never updates by itself. On an older version, or if `ota update` doesn't work, use `start ota` as in the table. The plain repeater has no `ota check` and `ota update`: always use `start ota` or the cable. For `start ota` you have to be near the repeater: without Wi-Fi it opens a network of its own, which you connect to.
 
 Going back to DMC's firmware works with `start ota` and DMC's own `.bin`, and all settings are kept.
 
@@ -279,8 +286,8 @@ filter hash 2
 filter hops 2 16
 filter hops 3 16
 filter hops 8 16
-filter geo <lat> <lon> <km>     # Heltec build only
-filter geo jump on              # Heltec build only
+filter geo <lat> <lon> <km>     # observer only; otherwise load the prefix list, then: filter geo on
+filter geo jump on              # observer only
 filter loop on
 ```
 

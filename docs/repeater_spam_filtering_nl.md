@@ -37,7 +37,7 @@ De volledige commandoreferentie staat in [packet_filter_reference.md](packet_fil
 | Geblokkeerde kanalen, `filter channel add <#naam>` | Houdt groepsberichten op dat kanaal tegen. | Geen | `filter stats channel` |
 | Geblokkeerde padprefixen, `filter path add <hex>` | Houdt alles tegen wat via een repeater kwam waarvan de ID met die prefix begint: voor één repeater stroomopwaarts die steeds rommel inbrengt. | Geen | `filter stats path` |
 | Verzonnen hops, `filter forged add <hash,…>` | Houdt kanaalberichten tegen waarvan de eerste 3 hops allemaal op een lijst staan die jij invoert. Zie [hieronder](#verzonnen-hops-het-filter-voor-één-spamgenerator). | Lege lijst (uit) | `filter stats forged` |
-| Afzender- en tekstregels, `filter sender add …`, `filter text add …` | Blokkeren, afknijpen (één per N seconden) of doseren (een percentage) van groepsberichten op afzendernaam of tekstpatroon. Alleen op kanalen die de repeater kan lezen: Public plus de volglijst (`filter watch add`). Uitzonderingen met `filter allow add`. | Geen | `filter stats sender`, `filter stats text` |
+| Afzender- en tekstregels, `filter sender add …`, `filter text add …` | Blokkeren, afknijpen (één per N seconden) of doseren (een percentage) van groepsberichten op afzendernaam of tekstpatroon. Alleen op kanalen die de repeater kan lezen: Public plus de volglijst (`filter watch add`). Uitzonderingen met `filter allow add`. Vanaf v1.19.0.13 maximaal 64 van elk, daarvoor 8; `filter rules` toont hoeveel er in gebruik zijn. | Geen | `filter stats sender`, `filter stats text` |
 | Misvormde berichten, `filter malformed on` | Houdt groepsberichten op Public tegen met een ongeldige tijd, structuur, lege tekst of ongeldige UTF-8. | Uit | `filter stats malformed` |
 | Berichtleeftijd, `filter age <minuten>` | Houdt groepsberichten tegen met een tijdstempel te ver in het verleden of de toekomst (herhalingen). Vraagt om een goede klok op de repeater. | Uit | `filter stats age` |
 | Minimale SNR, `filter snr <dB>` | Stuurt floods die zwakker dan die SNR binnenkwamen niet door. Voorzichtig aan de rand van het mesh. | Uit | `filter stats snr` |
@@ -62,6 +62,7 @@ filter dryrun off               # op scherp zetten
 - DMC heeft de lijst vergeleken met 30 dagen aan kanaalberichten: hij vangt 89% van de spam van deze generator, en 1 echt bericht.
 - Het zijn ID's van **echte repeaters**. Haal de ID's weg waar echte routes bij jou in de buurt mee beginnen: `filter forged remove <hash>`.
 - De spammer kan op elk moment andere hops kiezen. Dan werkt de lijst niet meer en is er een nieuwe nodig.
+- Vanaf v1.19.0.13 houdt `filter forged dm on` ook privéberichten tegen die met 3 hops van de lijst beginnen. Dat staat standaard uit: een privébericht is versleuteld, dus de repeater kan niet zien of het spam is.
 
 Hoe dit zich verhoudt tot de geofence van deze fork: [zie deel 2](#geofence-of-verzonnen-hops).
 
@@ -123,13 +124,15 @@ filter geo off                  # uitzetten; de cirkel blijft bewaard
 
 **Statistieken.** `filter stats geo`, bijvoorbeeld `Geo stats: active, checked 78, judged 78, would drop 59, list 6071, …`: bekeken groepsberichten, die waarvan het pad kon worden geplaatst, en die die binnen de cirkel begonnen.
 
-**Beschikbaarheid.** De volledige locatielijst heeft het geheugen van een ESP32 nodig en wordt alleen gedownload door observer-builds met wifi. Andere boards, zoals de SenseCAP Solar (nRF52), gebruiken in plaats daarvan een **prefixlijst**: de 3-byte-prefixen van de repeaters binnen de cirkel (maximaal 256), via de CLI ingevoerd. Paden worden op dezelfde manier beoordeeld; in een test was de prefixlijst iets milder dan de volledige lijst.
+**Beschikbaarheid.** De volledige locatielijst heeft het geheugen van een ESP32 nodig en wordt alleen gedownload door observer-builds met wifi. De gewone Heltec V4-repeater en boards zoals de SenseCAP Solar (nRF52) gebruiken in plaats daarvan een **prefixlijst**: de 3-byte-prefixen van de repeaters binnen de cirkel (maximaal 256), via de CLI ingevoerd. Paden worden op dezelfde manier beoordeeld; in een test was de prefixlijst iets milder dan de volledige lijst.
 
 De CLI-regels voor de Amsterdamse cirkel (52.37 4.90, 15 km) worden dagelijks samen met de locatielijst gepubliceerd, op [de indexpagina](https://meshdevelop.github.io/meshcore-repeater-locations/):
 
 1. **De eerste keer:** stuur de regels van [`geo/amsterdam-15/load.txt`](https://meshdevelop.github.io/meshcore-repeater-locations/geo/amsterdam-15/load.txt) als CLI-commando's, en daarna `filter geo on`.
 2. **Controle:** de laatste regel, `filter geo prefix`, antwoordt met het aantal en de CRC; die horen overeen te komen met de indexpagina.
 3. **Bijwerken:** de lijst werkt zichzelf niet bij. Geef af en toe `filter geo prefix` en stuur de regels van `geo/amsterdam-15/from-<crc>.txt` voor de CRC die je ziet: alleen de wijzigingen. Staat er voor die CRC geen bestand op de indexpagina, gebruik dan opnieuw `load.txt`. Klopt de CRC al, dan hoeft er niets te gebeuren.
+
+**Op de gewone Heltec V4-repeater** kun je `filter geo <lat> <lon> <km>` en `filter geo jump` beter niet gebruiken. Hij accepteert ze wel, maar zonder de volledige lijst doen ze niets: alleen de prefixlijst telt.
 
 Voor een andere cirkel maakt `scripts/geo_prefix_cmds.py` de regels uit de gepubliceerde `repeaters.csv`:
 
@@ -141,7 +144,7 @@ Details in `docs/packet_filter_reference.md`, onder "The prefix list".
 
 ### Verzonnen hops van elders: de onmogelijke sprong
 
-*In deze fork vanaf v1.19.0.11, alleen op de Heltec V4. Staat standaard uit.*
+*In deze fork vanaf v1.19.0.11, alleen op de Heltec V4-observer: de volledige locatielijst is ervoor nodig. Staat standaard uit.*
 
 Sinds 29 december 2026 zet de spammer 3 tot 5 repeaters uit een willekeurig gebied vooraan in het pad, bij bijna elk bericht een ander gebied. Daarna volgt het echte pad, en dat begint nog steeds in Amsterdam. Een bericht lijkt dan in één hop van Limburg naar Amsterdam te gaan, en dat kan geen enkele radioverbinding.
 
@@ -210,7 +213,7 @@ Beide kijken naar de eerste hops van een kanaalbericht, maar ze stellen een ande
 
 Hoeveel ze overlappen, hangt af van het board, omdat de geofence daar anders werkt:
 
-| | ESP32 met wifi (Heltec V4-observer) | nRF52 (zoals de SenseCAP Solar; [build voorlopig teruggetrokken](#de-firmware)) |
+| | Volledige lijst: Heltec V4-observer (wifi) | Prefixlijst: gewone Heltec V4-repeater, en nRF52 zoals de SenseCAP Solar ([build voorlopig teruggetrokken](#de-firmware)) |
 | --- | --- | --- |
 | Lijst van de geofence | Alle bekende repeaters met hun locatie | Alleen de prefixen van repeaters binnen de cirkel |
 | Die lijst bijwerken | Gaat vanzelf, dagelijks | Met de hand, met CLI-commando's |
@@ -220,8 +223,8 @@ Hoeveel ze overlappen, hangt af van het board, omdat de geofence daar anders wer
 
 **Welke kies je?**
 
-- **ESP32:** gebruik ze allebei. Het kost de repeater bijna niets.
-- **nRF52:** gebruik ze ook allebei. Wil je er maar één, begin dan met `filter forged`: dat is sneller ingesteld en laat gewone berichten uit het gebied door.
+- **Volledige lijst:** gebruik ze allebei. Het kost de repeater bijna niets.
+- **Prefixlijst:** gebruik ze ook allebei. Wil je er maar één, begin dan met `filter forged`: dat is sneller ingesteld en laat gewone berichten uit het gebied door.
 - **Is de geofence nog nodig?** `filter forged` komt eerst aan de beurt, dus als ze allebei aan staan, telt `filter stats geo` alleen wat `filter forged` heeft gemist. Blijft dat een paar dagen laag, of blijken het vooral gewone berichten te zijn, overweeg dan `filter geo off`. De cirkel blijft bewaard, dus met `filter geo on` staat hij weer aan als de spammer zijn hops verandert.
 
 ### Luscontrole: pakketten tegenhouden die in een lus zijn beland
@@ -251,22 +254,26 @@ Een Heltec V4-observer bij Groningen, eerst een nacht op een bureau en daarna in
 
 ### De firmware
 
-Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), voor twee boards:
+Releases staan op de [releasepagina](https://github.com/meshdevelop/meshcore-repeater-geofence/releases), voor de Heltec V4 in twee versies:
 
-> **⚠️ Flash de SenseCAP Solar-build niet (14 dec 2026).** De eerste SenseCAP Solar die ermee geflasht werd (v1.19.0.5 of v1.19.0.6) leek daarna dood. De oorzaak wordt onderzocht en de SenseCAP-bestanden worden uit de releases gehaald. Heb je er al een gedownload, gebruik die dan niet. De Heltec V4-build heeft hier geen last van.
+- **Observer:** voor een plek met wifi. Houdt zijn repeaterlijst zelf bij en kan via internet worden bijgewerkt.
+- **Gewone repeater** (vanaf v1.19.0.13): voor een plek zonder wifi. De prefixlijst vul je zelf en houd je zelf bij.
+
+> **⚠️ Flash de SenseCAP Solar-build niet (14 dec 2026).** De eerste SenseCAP Solar die ermee geflasht werd (v1.19.0.5 of v1.19.0.6) leek daarna dood. De oorzaak wordt onderzocht en de SenseCAP-bestanden worden uit de releases gehaald. Heb je er al een gedownload, gebruik die dan niet. De Heltec V4-builds hebben hier geen last van.
 
 | Board | Bestanden | Toevoegingen van de fork | Installeren |
 | --- | --- | --- | --- |
-| Heltec V4 MQTT-observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence en luscontrole | Vanaf de observer-firmware van DMC bijwerken via wifi met `start ota` en de gewone `.bin` uploaden (niet de `-merged.bin`, die is voor flashen via de kabel). |
-| SenseCAP Solar-repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefixlijst) en luscontrole | **Teruggetrokken: niet flashen (zie de waarschuwing hierboven).** |
+| Heltec V4 MQTT-observer | `heltec_v4_repeater_observer_mqtt-…` | Geofence (volledige lijst), onmogelijke sprong, blokkade bij een spamgolf | Vanaf de observer-firmware van DMC bijwerken via wifi met `start ota` en de gewone `.bin` uploaden (niet de `-merged.bin`, die is voor flashen via de kabel). |
+| Heltec V4-repeater, zonder MQTT | `heltec_v4_repeater-…` | Geofence (prefixlijst), blokkade bij een spamgolf | De eerste keer: flash de `-merged.bin` via de kabel op `0x0`. Bijwerken: met `start ota` en de gewone `.bin`, of via de kabel. |
+| SenseCAP Solar-repeater (nRF52) | `SenseCap_Solar_repeater-…` | Geofence (prefixlijst), blokkade bij een spamgolf | **Teruggetrokken: niet flashen (zie de waarschuwing hierboven).** |
 
-**Later bijwerken.** Vanaf v1.19.0.10 kan de Heltec V4 nieuwe releases van deze fork zelf ophalen:
+**Later bijwerken.** Vanaf v1.19.0.10 kan de Heltec V4-observer nieuwe releases van deze fork zelf ophalen:
 
 1. `ota check` laat zien of er een nieuwere release is. Het kan ongeveer 10 minuten duren voordat een nieuwe zichtbaar is.
 2. `ota update` downloadt en installeert die, en herstart daarna de repeater. Je instellingen blijven bewaard.
 3. `ver` toont de nieuwe versie.
 
-De repeater heeft hiervoor een internetverbinding nodig, maar je kunt de commando's ook via LoRa geven. Bijwerken gebeurt nooit vanzelf. Heb je een oudere versie of werkt `ota update` niet, gebruik dan `start ota` zoals in de tabel.
+De repeater heeft hiervoor een internetverbinding nodig, maar je kunt de commando's ook via LoRa geven. Bijwerken gebeurt nooit vanzelf. Heb je een oudere versie of werkt `ota update` niet, gebruik dan `start ota` zoals in de tabel. De gewone repeater kent `ota check` en `ota update` niet: gebruik daar altijd `start ota` of de kabel. Voor `start ota` moet je in de buurt van de repeater zijn: zonder wifi opent hij een eigen netwerk, waar je verbinding mee maakt.
 
 Terug naar de firmware van DMC gaat met `start ota` en de `.bin` van DMC zelf, en alle instellingen blijven bewaard.
 
@@ -279,8 +286,8 @@ filter hash 2
 filter hops 2 16
 filter hops 3 16
 filter hops 8 16
-filter geo <lat> <lon> <km>     # alleen de Heltec-build
-filter geo jump on              # alleen de Heltec-build
+filter geo <lat> <lon> <km>     # alleen de observer; laad anders de prefixlijst, en dan: filter geo on
+filter geo jump on              # alleen de observer
 filter loop on
 ```
 

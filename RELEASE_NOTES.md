@@ -4,6 +4,20 @@ What changed in each release of this fork, newest first. The "rmb build" workflo
 puts the section of the version it releases at the top of the release notes on
 GitHub, so add a `## v1.19.0.X` section here before starting a release.
 
+## v1.19.0.13
+
+**After updating, check the memory:** run `ota check` and `filter geo update` once. This version needs about 10 KB more memory. If one of them complains about memory, please report it.
+
+- **New: a plain Heltec V4 repeater,** for places without Wi-Fi: `heltec_v4_repeater`. The geofence uses the prefix list there, which you load with commands. `filter geo run` works too. `filter geo jump` and a circle do nothing on it, and there is no `ota update`.
+- **Changed:** the largest MQTT filter message fits again, with room to spare, now that DMC's part has grown.
+
+**New from DMC:**
+
+- **More rules:** 64 sender rules and 64 text rules instead of 8 of each, and longer ones. `filter rules` shows how many are in use.
+- **`filter forged dm on`** also drops direct messages that start with made-up hops. Off by default.
+- **Fixed:** saving custom MQTT broker settings from the app could restart a Heltec V4.
+- **MQTT:** packets carry the time they were heard and their frequency error. Neighbours are now sent to the Dutch and EU analyzers by default; `set mqtt.neighbors off` stops that.
+
 ## v1.19.0.12
 
 **After updating, switch the new rule on:** `filter geo run on`. It is off by default, and needs the geofence to be on.
